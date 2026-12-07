@@ -70,9 +70,15 @@ def create_app(
         yield
 
     app = FastAPI(title="KAIRO (SNH-AI-02) Engine", version="4.0.0", lifespan=lifespan)
+    cors_origins = [
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

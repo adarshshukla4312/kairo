@@ -1,0 +1,51 @@
+services:
+  kairo-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: kairo-api
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend/model_cache:/app/model_cache:ro
+      - kairo_trace_data:/app/trace_data
+    mem_limit: 2048m
+    cpus: 4.0
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - kairo-net
+
+  kairo-ui:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kairo-ui
+    depends_on:
+      kairo-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${KAIRO_UI_PORT:-3001}:8080"
+    mem_limit: 256m
+    cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - kairo-net
+
+networks:
+  kairo-net:
+    driver: bridge
+
+volumes:
+  kairo_trace_data:

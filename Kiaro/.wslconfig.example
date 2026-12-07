@@ -1,0 +1,6 @@
+# Copy to %USERPROFILE%\.wslconfig on Windows hosts with ~16 GB RAM
+# to prevent Docker Desktop WSL2 from consuming excessive host memory.
+[wsl2]
+memory=8GB
+processors=6
+swap=2GB
