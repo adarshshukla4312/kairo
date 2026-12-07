@@ -265,10 +265,12 @@ export function KairoChatDock({
 
         {/* State 1: Liquid-Glass Processing Capsule while running */}
         {isRunning ? (
-          <KairoPillFluid stage={stageText || "Routing..."} settling={stageText === "Done"} onStop={onAbort} />
+          <div className="relative z-20 flex w-full justify-center">
+            <KairoPillFluid stage={stageText || "Routing..."} settling={stageText === "Done"} onStop={onAbort} />
+          </div>
         ) : listeningMode !== "none" ? (
           /* State 2: Listening Pill */
-          <div className="kairo-dock-bar is-expanded flex h-[46px] w-[min(360px,calc(100vw-32px))] items-center justify-between rounded-[23px] px-4">
+          <div className="kairo-dock-bar is-expanded relative z-20 flex h-[46px] w-[min(360px,calc(100vw-32px))] items-center justify-between rounded-[23px] px-4">
             <div className="flex items-center gap-2.5">
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#ff5555]" />
               <span className="text-[13px] font-medium text-[#f5f6f8]">
@@ -288,7 +290,7 @@ export function KairoChatDock({
           <div className="h-[156px]" />
         ) : (
           /* State 3: Morphing Chat Bar (Collapsed 340x52 <-> Expanded 500x112-198) */
-          <div className="relative flex w-full flex-col items-center">
+          <div className="relative z-20 flex w-full flex-col items-center">
             {/* Sliding Attachment Tray */}
             {expanded && attachments.length > 0 && (
               <div className="flex h-[64px] w-[min(476px,calc(100vw-48px))] items-center gap-2.5 rounded-t-[16px] border border-b-0 border-white/10 bg-[#141518] px-3">

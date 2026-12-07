@@ -423,22 +423,43 @@ export function KairoOrb({
   let clipPeek = true;
 
   if (mode === "peek-collapsed") {
-    containerStyle = { width: 124, height: 124, left: "74%", bottom: `calc(100% - 4px + ${trayOffsetPx}px)`, transform: "translateX(-50%)" };
-    actorTransform = "translateY(68px)";
+    containerStyle = {
+      width: 124,
+      height: 124,
+      left: "74%",
+      bottom: `calc(100% - 14px + ${trayOffsetPx}px)`,
+      transform: "translateX(-50%)",
+      zIndex: 0,
+    };
+    actorTransform = "translateY(58px)";
   } else if (mode === "peek-expanded") {
-    containerStyle = { width: 124, height: 124, left: "74%", bottom: `calc(100% - 4px + ${trayOffsetPx}px)`, transform: "translateX(-50%)" };
-    actorTransform = "translateY(53px)";
+    containerStyle = {
+      width: 124,
+      height: 124,
+      left: "74%",
+      bottom: `calc(100% - 14px + ${trayOffsetPx}px)`,
+      transform: "translateX(-50%)",
+      zIndex: 0,
+    };
+    actorTransform = "translateY(43px)";
   } else if (mode === "ducked") {
-    containerStyle = { width: 124, height: 124, left: "74%", bottom: "calc(100% - 4px)", transform: "translateX(-50%)" };
-    actorTransform = "translateY(138px) scale(0.76)";
+    containerStyle = {
+      width: 124,
+      height: 124,
+      left: "74%",
+      bottom: "calc(100% - 14px)",
+      transform: "translateX(-50%)",
+      zIndex: 0,
+    };
+    actorTransform = "translateY(128px) scale(0.76)";
     actorOpacity = 0;
   } else if (mode === "orb-floating") {
     clipPeek = false;
-    containerStyle = { width: 148, height: 148, left: "50%", bottom: "8px", transform: "translateX(-50%)" };
+    containerStyle = { width: 148, height: 148, left: "50%", bottom: "8px", transform: "translateX(-50%)", zIndex: 10 };
     actorTransform = "translateY(0px)";
   } else if (mode === "listening-voice") {
     clipPeek = false;
-    containerStyle = { width: 236, height: 236, left: "50%", bottom: "calc(100% + 14px)", transform: "translateX(-50%)" };
+    containerStyle = { width: 236, height: 236, left: "50%", bottom: "calc(100% + 14px)", transform: "translateX(-50%)", zIndex: 10 };
     actorTransform = "translateY(0px)";
   } else if (mode === "listening-video") {
     clipPeek = false;
@@ -456,7 +477,7 @@ export function KairoOrb({
   return (
     <div
       style={containerStyle}
-      className={`pointer-events-none absolute z-10 transition-all duration-300 ${
+      className={`pointer-events-none absolute transition-all duration-300 ${
         clipPeek ? "overflow-hidden" : "overflow-visible"
       }`}
     >
