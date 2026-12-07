@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/api/client.ts","./src/components/kairo/kairochatdock.tsx","./src/components/kairo/kairoorb.tsx","./src/components/kairo/kairopillfluid.tsx","./src/components/kairo/kairovideostage.tsx","./src/components/ui/aistreamingtext.tsx","./src/types/kairo.ts"],"version":"5.7.3"}

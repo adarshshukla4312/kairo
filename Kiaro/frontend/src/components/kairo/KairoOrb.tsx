@@ -1,0 +1,501 @@
+import { useEffect, useRef } from "react";
+
+export type OrbMode =
+  | "peek-collapsed"
+  | "peek-expanded"
+  | "ducked"
+  | "orb-floating"
+  | "listening-voice"
+  | "listening-video";
+
+interface KairoOrbProps {
+  mode: OrbMode;
+  typingGaze?: boolean;
+  audioBands?: number[];
+  trayOffsetPx?: number;
+  onClick?: () => void;
+  onHoldStart?: () => void;
+  onHoldEnd?: () => void;
+}
+
+const COBALT_PALETTE = {
+  c1: [0.0, 0.03, 0.8] as [number, number, number],
+  c2: [0.16, 0.34, 1.0] as [number, number, number],
+  c3: [0.39, 0.55, 1.0] as [number, number, number],
+  crest: [0.22, 0.74, 0.97] as [number, number, number],
+  eye: [0.96, 0.965, 0.98] as [number, number, number],
+};
+
+const VERT_SRC = `
+  attribute vec2 a_pos;
+  void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+`;
+
+const FRAG_SRC = `
+  precision highp float;
+
+  uniform vec2 u_res;
+  uniform float u_time;
+  uniform vec2 u_look;
+  uniform float u_blink;
+  uniform float u_peek;
+  uniform float u_active;
+  uniform float u_listen;
+  uniform float u_energy;
+  uniform float u_bands[5];
+  uniform vec3 u_c1;
+  uniform vec3 u_c2;
+  uniform vec3 u_c3;
+  uniform vec3 u_crest;
+  uniform vec3 u_eye;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
+  }
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+    for (int i = 0; i < 4; i++) {
+      v += a * noise(p);
+      p = m * p;
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  vec3 orient(vec3 p, vec2 look) {
+    float yaw = look.x * 0.85;
+    float pitch = -look.y * 0.72;
+    float cy = cos(yaw), sy = sin(yaw);
+    float cp = cos(pitch), sp = sin(pitch);
+    vec3 q = vec3(p.x, p.y * cp - p.z * sp, p.y * sp + p.z * cp);
+    return vec3(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+  }
+
+  float eyeMask(vec3 n, vec3 e, vec3 right, vec3 up, float halfH, float rad) {
+    float facing = dot(n, e);
+    float x = dot(n, right) - dot(e, right);
+    float y = dot(n, up) - dot(e, up);
+    y -= clamp(y, -halfH, halfH);
+    float d = length(vec2(x, y)) - rad;
+    float fill = 1.0 - smoothstep(-0.012, 0.012, d);
+    return fill * smoothstep(0.12, 0.34, facing);
+  }
+
+  float viscousRadius(float ang, float t) {
+    float calmWave =
+      0.0060 * sin(2.0 * ang + t * 0.85) +
+      0.0045 * cos(3.0 * ang - t * 0.68 + 0.7) +
+      0.0028 * sin(4.0 * ang + t * 1.05 + 1.9);
+
+    float interactWave =
+      0.022 * sin(2.0 * ang + t * 1.45) +
+      0.017 * cos(3.0 * ang - t * 1.18 + 0.7) +
+      0.012 * sin(4.0 * ang + t * 1.85 + 1.9) +
+      0.008 * cos(5.0 * ang - t * 2.20 + 0.3);
+
+    float voiceWave =
+      u_bands[0] * 0.068 * sin(2.0 * ang + t * 3.1) +
+      u_bands[1] * 0.062 * cos(3.0 * ang - t * 3.8 + 1.1) +
+      u_bands[2] * 0.056 * sin(4.0 * ang + t * 4.5 + 2.3) +
+      u_bands[3] * 0.048 * cos(5.0 * ang - t * 5.2 + 0.5) +
+      u_bands[4] * 0.038 * sin(7.0 * ang + t * 6.0);
+
+    float baseR = mix(0.81, 0.80, u_listen) + u_energy * 0.055 * u_listen;
+    float fluidEdge = mix(calmWave, interactWave, clamp(u_active, 0.0, 1.0));
+    return baseR + fluidEdge + voiceWave * u_listen;
+  }
+
+  vec3 liquidWash(vec3 n, float t) {
+    vec2 q = n.xy * 1.95 + n.z * 0.75;
+    vec2 warp = vec2(
+      fbm(q * 1.35 + vec2(t * 0.24, t * 0.17)),
+      fbm(q * 1.35 + vec2(-t * 0.19, t * 0.26) + 3.7)
+    );
+    q += (warp - 0.5) * (0.72 + u_energy * 0.35);
+    float f = fbm(q * 2.0 + vec2(0.0, t * 0.14));
+    float g = fbm(q * 4.2 - vec2(t * 0.22, 0.0));
+
+    vec3 col = mix(u_c1, u_c2, smoothstep(0.24, 0.76, f));
+    col = mix(col, u_c3, pow(smoothstep(0.40, 0.90, g), 1.35));
+
+    float fresnel = pow(1.0 - max(n.z, 0.0), 2.3);
+    vec3 lightDir = normalize(vec3(-0.38, 0.55, 0.74));
+    float spec = pow(max(dot(n, lightDir), 0.0), 18.0) * 0.26;
+    col += u_crest * fresnel * (0.28 + u_listen * (0.34 + u_energy * 0.45));
+    col += vec3(spec);
+    return col;
+  }
+
+  void main() {
+    vec2 uv = (gl_FragCoord.xy / u_res.xy) * 2.0 - 1.0;
+    float aspect = u_res.x / max(u_res.y, 1.0);
+    uv.x *= aspect;
+
+    float dist = length(uv);
+    float ang = atan(uv.y, uv.x);
+    float rEdge = viscousRadius(ang, u_time);
+
+    float normR = dist / max(rEdge, 0.001);
+    float aa = 0.018;
+    float alpha = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, normR);
+    float halo = exp(-max(normR - 0.96, 0.0) * 7.5) * (0.06 + u_listen * (0.14 + u_energy * 0.18));
+    if (alpha <= 0.001 && halo <= 0.004) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
+
+    vec2 p = uv / max(rEdge, 0.001);
+    float r2 = min(dot(p, p), 0.999);
+    float z = sqrt(max(1.0 - r2, 0.0));
+    vec3 n = normalize(vec3(p, z));
+
+    vec2 look = u_look;
+    float lm = length(look);
+    if (lm > 1.0) look /= lm;
+
+    vec3 right = orient(vec3(1.0, 0.0, 0.0), look);
+    vec3 up = orient(vec3(0.0, 1.0, 0.0), look);
+    float eyeY = mix(0.14, 0.42, u_peek);
+    vec3 eL = orient(normalize(vec3(-0.29, eyeY, 1.0)), look);
+    vec3 eR = orient(normalize(vec3( 0.29, eyeY, 1.0)), look);
+
+    float baseEyeH = mix(0.122, 0.098, u_peek);
+    float openH = mix(baseEyeH, 0.142, u_listen * (0.4 + u_energy * 0.6));
+    float halfH = mix(openH, 0.012, u_blink);
+    float rad = mix(mix(0.056, 0.050, u_peek), 0.064, u_blink);
+
+    float eyes = max(
+      eyeMask(n, eL, right, up, halfH, rad),
+      eyeMask(n, eR, right, up, halfH, rad)
+    );
+
+    vec3 bodyCol = liquidWash(n, u_time);
+    vec3 finalRgb = mix(bodyCol, u_eye, clamp(eyes, 0.0, 1.0));
+    vec3 outRgb = mix(u_crest, finalRgb, clamp(alpha, 0.0, 1.0));
+    float outA = clamp(max(alpha, halo), 0.0, 1.0);
+    gl_FragColor = vec4(clamp(outRgb, 0.0, 1.0), outA);
+  }
+`;
+
+export function KairoOrb({
+  mode,
+  typingGaze = false,
+  audioBands,
+  trayOffsetPx = 0,
+  onClick,
+  onHoldStart,
+  onHoldEnd,
+}: KairoOrbProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const actorRef = useRef<HTMLDivElement | null>(null);
+  const stateRef = useRef({
+    mode,
+    typingGaze,
+    hovered: false,
+    pulseUntil: 0,
+    targetBands: [0, 0, 0, 0, 0],
+    holdTimer: 0 as number | undefined,
+    didHold: false,
+  });
+
+  stateRef.current.mode = mode;
+  stateRef.current.typingGaze = typingGaze;
+  if (audioBands && audioBands.length === 5) {
+    stateRef.current.targetBands = audioBands;
+  }
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const gl = canvas.getContext("webgl", { alpha: true, antialias: true, premultipliedAlpha: false });
+    if (!gl) return;
+
+    const compile = (type: number, src: string) => {
+      const sh = gl.createShader(type);
+      if (!sh) return null;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    };
+
+    const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
+    if (!vs || !fs) return;
+
+    const prog = gl.createProgram()!;
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, "a_pos");
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const u = {
+      res: gl.getUniformLocation(prog, "u_res"),
+      time: gl.getUniformLocation(prog, "u_time"),
+      look: gl.getUniformLocation(prog, "u_look"),
+      blink: gl.getUniformLocation(prog, "u_blink"),
+      peek: gl.getUniformLocation(prog, "u_peek"),
+      active: gl.getUniformLocation(prog, "u_active"),
+      listen: gl.getUniformLocation(prog, "u_listen"),
+      energy: gl.getUniformLocation(prog, "u_energy"),
+      bands: gl.getUniformLocation(prog, "u_bands"),
+      c1: gl.getUniformLocation(prog, "u_c1"),
+      c2: gl.getUniformLocation(prog, "u_c2"),
+      c3: gl.getUniformLocation(prog, "u_c3"),
+      crest: gl.getUniformLocation(prog, "u_crest"),
+      eye: gl.getUniformLocation(prog, "u_eye"),
+    };
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    let peekVal = 1;
+    let listenVal = 0;
+    let activeVal = 0;
+    const bands = new Float32Array([0, 0, 0, 0, 0]);
+    const look = { x: 0, y: 0.06 };
+    const targetLook = { x: 0, y: 0.06 };
+    const glance = { x: 0, y: 0.06 };
+    let pointerAt = -Infinity;
+    let clock = 0;
+    let last = performance.now();
+    let nextBlink = 1800 + Math.random() * 2200;
+    let blinkAt = -10000;
+    let nextGlance = 700 + Math.random() * 1200;
+    let rafId = 0;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const onPointerMove = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      targetLook.x = Math.max(-0.95, Math.min(0.95, (e.clientX - cx) / Math.max(rect.width * 1.4, 180)));
+      targetLook.y = Math.max(-0.75, Math.min(0.75, (cy - e.clientY) / Math.max(rect.height * 1.4, 180)));
+      pointerAt = performance.now();
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor(parent.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(parent.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        gl.viewport(0, 0, w, h);
+      }
+    };
+    const ro = new ResizeObserver(resize);
+    if (canvas.parentElement) ro.observe(canvas.parentElement);
+
+    const tick = (now: number) => {
+      const dt = Math.min(50, Math.max(0, now - last));
+      last = now;
+      if (!reduced) clock += dt;
+      const t = clock / 1000;
+      const st = stateRef.current;
+
+      const isPeeking = st.mode === "peek-collapsed" || st.mode === "peek-expanded" || st.mode === "ducked";
+      const isListening = st.mode === "listening-voice" || st.mode === "listening-video";
+      const peekTarget = isPeeking ? 1.0 : 0.0;
+      const listenTarget = isListening ? 1.0 : 0.0;
+
+      peekVal += (peekTarget - peekVal) * 0.12;
+      listenVal += (listenTarget - listenVal) * 0.11;
+
+      const desiredActive =
+        listenTarget > 0.5
+          ? 1.0
+          : now < st.pulseUntil
+          ? 0.85
+          : st.hovered
+          ? 0.55
+          : st.typingGaze
+          ? 0.35
+          : 0.0;
+      activeVal += (desiredActive - activeVal) * (desiredActive > activeVal ? 0.14 : 0.07);
+
+      let energySum = 0;
+      for (let i = 0; i < 5; i++) {
+        const tgt = isListening
+          ? st.targetBands[i] || (0.28 + 0.22 * Math.sin(t * (3.0 + i) + i))
+          : 0;
+        bands[i] += (tgt - bands[i]) * 0.24;
+        energySum += bands[i];
+      }
+      const energyVal = energySum / 5;
+
+      const steering = now - pointerAt < 2600;
+      if (st.mode === "listening-video") {
+        const scanX = Math.sin(t * 0.85) * 0.24 + Math.cos(t * 0.42) * 0.1;
+        const scanY = -0.48 + Math.sin(t * 1.15) * 0.06;
+        look.x += (scanX - look.x) * 0.12;
+        look.y += (scanY - look.y) * 0.12;
+      } else if (st.typingGaze && !isListening) {
+        look.x += (Math.sin(t * 1.4) * 0.16 - look.x) * 0.12;
+        look.y += (-0.2 - look.y) * 0.12;
+      } else {
+        if (!steering && !reduced && clock >= nextGlance) {
+          const center = Math.random() < 0.35;
+          glance.x = center ? 0 : (Math.random() * 2 - 1) * 0.72;
+          glance.y = center ? 0.08 : (Math.random() * 2 - 1) * 0.42;
+          nextGlance = clock + 1100 + Math.random() * 2200;
+        }
+        const goal = steering ? targetLook : glance;
+        const ease = steering ? 0.15 : 0.08;
+        look.x += (goal.x - look.x) * ease;
+        look.y += (goal.y - look.y) * ease;
+      }
+
+      if (!reduced && clock >= nextBlink) {
+        blinkAt = clock;
+        nextBlink = clock + 2400 + Math.random() * 3400;
+      }
+      const bt = (clock - blinkAt) / 1000;
+      let blink = 0;
+      if (bt >= 0 && bt < 0.055) blink = bt / 0.055;
+      else if (bt >= 0.055 && bt < 0.095) blink = 1;
+      else if (bt >= 0.095 && bt < 0.18) blink = 1 - (bt - 0.095) / 0.085;
+
+      if (!reduced && actorRef.current) {
+        const driftAmp = isListening || st.mode === "ducked" ? 0 : 1;
+        actorRef.current.style.setProperty("--drift-x", `${(Math.sin(t * 0.72) * 3.0 * driftAmp).toFixed(2)}px`);
+        actorRef.current.style.setProperty("--drift-y", `${(Math.cos(t * 1.05) * 3.8 * driftAmp).toFixed(2)}px`);
+      }
+
+      resize();
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform2f(u.res, canvas.width, canvas.height);
+      gl.uniform1f(u.time, reduced ? 0 : t);
+      gl.uniform2f(u.look, look.x, look.y);
+      gl.uniform1f(u.blink, blink);
+      gl.uniform1f(u.peek, peekVal);
+      gl.uniform1f(u.active, activeVal);
+      gl.uniform1f(u.listen, listenVal);
+      gl.uniform1f(u.energy, energyVal);
+      gl.uniform1fv(u.bands, bands);
+      gl.uniform3fv(u.c1, COBALT_PALETTE.c1);
+      gl.uniform3fv(u.c2, COBALT_PALETTE.c2);
+      gl.uniform3fv(u.c3, COBALT_PALETTE.c3);
+      gl.uniform3fv(u.crest, COBALT_PALETTE.crest);
+      gl.uniform3fv(u.eye, COBALT_PALETTE.eye);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener("pointermove", onPointerMove);
+      ro.disconnect();
+    };
+  }, []);
+
+  // Placement & sizing across all 6 states per kairo_orb_chat_video_spec.md
+  let containerStyle: React.CSSProperties = {};
+  let actorTransform = "translateY(68px)";
+  let actorOpacity = 1;
+  let clipPeek = true;
+
+  if (mode === "peek-collapsed") {
+    containerStyle = { width: 124, height: 124, left: "74%", bottom: `calc(100% - 4px + ${trayOffsetPx}px)`, transform: "translateX(-50%)" };
+    actorTransform = "translateY(68px)";
+  } else if (mode === "peek-expanded") {
+    containerStyle = { width: 124, height: 124, left: "74%", bottom: `calc(100% - 4px + ${trayOffsetPx}px)`, transform: "translateX(-50%)" };
+    actorTransform = "translateY(53px)";
+  } else if (mode === "ducked") {
+    containerStyle = { width: 124, height: 124, left: "74%", bottom: "calc(100% - 4px)", transform: "translateX(-50%)" };
+    actorTransform = "translateY(138px) scale(0.76)";
+    actorOpacity = 0;
+  } else if (mode === "orb-floating") {
+    clipPeek = false;
+    containerStyle = { width: 184, height: 184, left: "50%", bottom: "16px", transform: "translateX(-50%)" };
+    actorTransform = "translateY(0px)";
+  } else if (mode === "listening-voice") {
+    clipPeek = false;
+    containerStyle = { width: 236, height: 236, left: "50%", bottom: "calc(100% + 14px)", transform: "translateX(-50%)" };
+    actorTransform = "translateY(0px)";
+  } else if (mode === "listening-video") {
+    clipPeek = false;
+    containerStyle = {
+      width: 132,
+      height: 132,
+      left: "50%",
+      bottom: "calc(100% + min(247.5px, (100vw - 32px) * 0.5625) - 10px)",
+      transform: "translateX(-50%)",
+      zIndex: 22,
+    };
+    actorTransform = "translateY(0px)";
+  }
+
+  return (
+    <div
+      style={containerStyle}
+      className={`pointer-events-none absolute z-10 transition-all duration-300 ${
+        clipPeek ? "overflow-hidden" : "overflow-visible"
+      }`}
+    >
+      <div
+        ref={actorRef}
+        onPointerEnter={() => {
+          stateRef.current.hovered = true;
+        }}
+        onPointerLeave={() => {
+          stateRef.current.hovered = false;
+        }}
+        onPointerDown={() => {
+          stateRef.current.pulseUntil = performance.now() + 550;
+          stateRef.current.didHold = false;
+          if (onHoldStart) {
+            stateRef.current.holdTimer = window.setTimeout(() => {
+              stateRef.current.didHold = true;
+              onHoldStart();
+            }, 230);
+          }
+        }}
+        onPointerUp={() => {
+          if (stateRef.current.holdTimer) clearTimeout(stateRef.current.holdTimer);
+          if (stateRef.current.didHold) onHoldEnd?.();
+          else onClick?.();
+        }}
+        style={{
+          transform: `translate3d(var(--drift-x, 0px), var(--drift-y, 0px), 0) ${actorTransform}`,
+          opacity: actorOpacity,
+          filter:
+            mode === "listening-video"
+              ? "drop-shadow(0 12px 14px rgba(0,0,0,0.24)) drop-shadow(0 3px 5px rgba(0,4,24,0.14))"
+              : undefined,
+        }}
+        className="kairo-orb-actor pointer-events-auto relative h-full w-full cursor-pointer select-none"
+        aria-label="Kairo interactive assistant orb"
+      >
+        <canvas ref={canvasRef} className="block h-full w-full" />
+      </div>
+    </div>
+  );
+}

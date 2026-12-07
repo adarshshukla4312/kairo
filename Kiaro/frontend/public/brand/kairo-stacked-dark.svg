@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 340">
+  <title>KAIRO — Stacked Lockup (Dark Mode)</title>
+  <defs>
+    <radialGradient id="kairoFluidStacked" cx="36%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#638cff"/>
+      <stop offset="44%" stop-color="#1d3cff"/>
+      <stop offset="100%" stop-color="#0007cd"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(108, 12) scale(0.8)">
+    <path fill="url(#kairoFluidStacked)" d="
+      M 126 26 C 186 24, 226 62, 228 122 C 230 182, 192 228, 130 230 C 66 232, 26 190, 28 130 C 30 68, 68 28, 126 26 Z
+    "/>
+    <rect x="87" y="90" width="22" height="56" rx="11" fill="#f5f6f8"/>
+    <rect x="143" y="90" width="22" height="56" rx="11" fill="#f5f6f8"/>
+  </g>
+  <g transform="translate(-165, 166) scale(0.74)">
+    <path fill="#f5f6f8" fill-rule="evenodd" d="
+      M 290 76 H 308 V 180 H 290 Z
+      M 366 76 H 343 L 308 122 V 136 L 345 180 H 368 L 328 129 Z
+      M 416 76 H 434 L 468 180 H 448 L 440 154 H 410 L 402 180 H 382 Z
+      M 415 138 H 435 L 425 103 Z
+      M 486 76 H 504 V 180 H 486 Z
+      M 526 76 H 574 C 595 76, 606 88, 606 106 C 606 121, 597 131, 583 135 L 608 180 H 587 L 564 138 H 544 V 180 H 526 Z
+      M 544 92 V 122 H 572 C 582 122, 588 116, 588 107 C 588 98, 582 92, 572 92 Z
+      M 675 74 C 706 74, 726 96, 726 128 C 726 160, 706 182, 675 182 C 644 182, 624 160, 624 128 C 624 96, 644 74, 675 74 Z
+      M 675 91 C 654 91, 642 106, 642 128 C 642 150, 654 165, 675 165 C 696 165, 708 150, 708 128 C 708 106, 696 91, 675 91 Z
+    "/>
+  </g>
+</svg>

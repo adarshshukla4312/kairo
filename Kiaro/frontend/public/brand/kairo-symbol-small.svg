@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>KAIRO — Liquid Kairo Symbol (Small / Favicon Cut)</title>
+  <!-- Optical small-size cut: fuller silhouette + wider eyes for razor-sharp 16px-32px legibility -->
+  <path fill="#0007cd" fill-rule="evenodd" d="
+    M 126 16
+    C 192 14, 236 56, 238 122
+    C 240 188, 198 238, 130 240
+    C 60 242, 16 196, 18 130
+    C 20 62, 62 18, 126 16 Z
+    M 94 84 A 14 14 0 0 1 108 98 V 138 A 14 14 0 0 1 80 138 V 98 A 14 14 0 0 1 94 84 Z
+    M 158 84 A 14 14 0 0 1 172 98 V 138 A 14 14 0 0 1 144 138 V 98 A 14 14 0 0 1 158 84 Z
+  "/>
+</svg>

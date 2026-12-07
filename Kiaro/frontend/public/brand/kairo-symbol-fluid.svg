@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>KAIRO — Liquid Kairo (Cobalt Fluid Hero Edition)</title>
+  <defs>
+    <radialGradient id="kairoFluid" cx="36%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#638cff"/>
+      <stop offset="44%" stop-color="#1d3cff"/>
+      <stop offset="100%" stop-color="#0007cd"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#kairoFluid)" d="
+    M 126 26
+    C 186 24, 226 62, 228 122
+    C 230 182, 192 228, 130 230
+    C 66 232, 26 190, 28 130
+    C 30 68, 68 28, 126 26 Z
+  "/>
+  <rect x="87" y="90" width="22" height="56" rx="11" fill="#f5f6f8"/>
+  <rect x="143" y="90" width="22" height="56" rx="11" fill="#f5f6f8"/>
+</svg>

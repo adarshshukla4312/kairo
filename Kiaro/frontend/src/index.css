@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+:root {
+  --primary: #0007cd;
+  --primary-hover: #1422e8;
+  --primary-active: #0005a3;
+  --primary-glow: #1a26ff;
+  --primary-ink: #638cff;
+  --on-primary: #f5f6f8;
+
+  --canvas: #0f0f0f;
+  --canvas-deep: #000000;
+  --surface-panel: #141518;
+  --surface-card: #181a1f;
+  --surface-card-elevated: #21242b;
+  --surface-strong: #2b2f38;
+
+  --hairline-soft: #1c1e24;
+  --hairline: #262932;
+  --hairline-strong: #363b47;
+
+  --ink: #f5f6f8;
+  --body: #a6aab4;
+  --muted: #828794;
+  --muted-disabled: #5a5e68;
+
+  --semantic-success: #33d17a;
+  --semantic-success-bg: #10281c;
+  --semantic-warning: #f5a524;
+  --semantic-warning-bg: #2b1f0d;
+  --semantic-error: #ff5555;
+  --semantic-error-bg: #2e1214;
+  --semantic-info: #38bdf8;
+  --semantic-info-bg: #0e2230;
+  --semantic-skipped: #525661;
+
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-morph: cubic-bezier(0.175, 0.885, 0.32, 1.18);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: "Geist", "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Kairo Orb + Morphing Chat Dock physics */
+.kairo-dock-bar {
+  background: #16181d;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  transition:
+    width 360ms var(--ease-morph),
+    max-width 360ms var(--ease-morph),
+    height 320ms var(--ease-morph),
+    border-radius 320ms var(--ease-out),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.kairo-dock-bar.is-expanded {
+  background: #1b1d23;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 46px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.kairo-dock-bar.is-expanded:focus-within {
+  border-color: rgba(255, 255, 255, 0.19);
+}
+
+.kairo-dock-bar.is-running {
+  background: #06070e;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 42px -12px rgba(0, 0, 0, 0.78), inset 0 -1.5px 2px rgba(190, 215, 255, 0.32);
+}
+
+.kairo-orb-actor {
+  transform: translate3d(var(--drift-x, 0px), var(--drift-y, 0px), 0);
+  transition: transform 420ms var(--ease-spring), opacity 220ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kairo-dock-bar,
+  .kairo-orb-actor {
+    transition: none !important;
+    animation: none !important;
+  }
+}

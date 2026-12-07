@@ -1,0 +1,457 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Microphone,
+  Plus,
+  SlidersHorizontal,
+  Stop,
+  VideoCamera,
+  X,
+} from "@phosphor-icons/react";
+import { transcribeAudio, uploadMedia } from "../../api/client";
+import type { InputMode, PolicyMode, STTTelemetry } from "../../types/kairo";
+import { KairoOrb, type OrbMode } from "./KairoOrb";
+import { KairoPillFluid } from "./KairoPillFluid";
+import { KairoVideoStage } from "./KairoVideoStage";
+
+interface AttachedImage {
+  id: string;
+  previewUrl: string;
+  mediaId?: string;
+  kb?: number;
+}
+
+interface KairoChatDockProps {
+  policyMode: PolicyMode;
+  onCyclePolicy: () => void;
+  isRunning: boolean;
+  stageText: string;
+  onAbort: () => void;
+  onSubmit: (payload: {
+    query: string;
+    input_mode: InputMode;
+    media_id?: string | null;
+    has_captured_frame?: boolean;
+    stt?: STTTelemetry | null;
+  }) => void;
+}
+
+export function KairoChatDock({
+  policyMode,
+  onCyclePolicy,
+  isRunning,
+  stageText,
+  onAbort,
+  onSubmit,
+}: KairoChatDockProps) {
+  const [text, setText] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [videoArmed, setVideoArmed] = useState(false);
+  const [listeningMode, setListeningMode] = useState<"none" | "voice" | "video">("none");
+  const [attachments, setAttachments] = useState<AttachedImage[]>([]);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [audioBands, setAudioBands] = useState<number[]>([0.2, 0.3, 0.25, 0.2, 0.15]);
+  const [mobileOrbFirst, setMobileOrbFirst] = useState(
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const bandRafRef = useRef<number>(0);
+  const capturedMediaIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 768) setMobileOrbFirst(false);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const stopVoiceCapture = async (submitResult: boolean) => {
+    cancelAnimationFrame(bandRafRef.current);
+    const wasVideo = listeningMode === "video";
+    setListeningMode("none");
+
+    const rec = mediaRecRef.current;
+    mediaRecRef.current = null;
+
+    if (rec && rec.state !== "inactive") {
+      await new Promise<void>((resolve) => {
+        rec.onstop = () => resolve();
+        rec.stop();
+      });
+    }
+
+    audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+    audioStreamRef.current = null;
+    await audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
+
+    if (!submitResult) return;
+    const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+    audioChunksRef.current = [];
+    if (blob.size < 400) return;
+
+    try {
+      const { text: transcript, stt } = await transcribeAudio(blob);
+      if (transcript.trim()) {
+        const mid = capturedMediaIdRef.current;
+        capturedMediaIdRef.current = null;
+        onSubmit({
+          query: transcript.trim(),
+          input_mode: wasVideo ? "voice_video" : "voice",
+          media_id: wasVideo ? mid : null,
+          has_captured_frame: wasVideo && Boolean(mid),
+          stt,
+        });
+      }
+    } catch {
+      // If STT fails, keep composer accessible
+    }
+  };
+
+  const startVoiceCapture = async () => {
+    if (isRunning || listeningMode !== "none") return;
+    const mode = videoArmed ? "video" : "voice";
+    setListeningMode(mode);
+    setMobileOrbFirst(false);
+    audioChunksRef.current = [];
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+
+      const rec = new MediaRecorder(stream);
+      mediaRecRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.start(150);
+
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 32;
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const pump = () => {
+        analyser.getByteFrequencyData(data);
+        setAudioBands([
+          (data[1] || 20) / 255,
+          (data[3] || 25) / 255,
+          (data[5] || 25) / 255,
+          (data[7] || 20) / 255,
+          (data[9] || 15) / 255,
+        ]);
+        bandRafRef.current = requestAnimationFrame(pump);
+      };
+      bandRafRef.current = requestAnimationFrame(pump);
+    } catch {
+      setListeningMode("none");
+    }
+  };
+
+  // Hold Space outside input to summon voice/video listening
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "BUTTON" || tag === "SELECT") return;
+      e.preventDefault();
+      void startVoiceCapture();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || listeningMode === "none") return;
+      e.preventDefault();
+      void stopVoiceCapture(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [listeningMode, videoArmed, isRunning]);
+
+  const handleAttachFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setExpanded(true);
+    for (const file of Array.from(files).slice(0, 3)) {
+      const previewUrl = URL.createObjectURL(file);
+      const tempId = Math.random().toString(36).slice(2);
+      setAttachments((prev) => [...prev, { id: tempId, previewUrl }]);
+      try {
+        const res = await uploadMedia(file, file.name);
+        setAttachments((prev) =>
+          prev.map((a) => (a.id === tempId ? { ...a, mediaId: res.media_id, kb: res.raw_kb } : a))
+        );
+      } catch {
+        // Leave preview visible
+      }
+    }
+  };
+
+  const handleSendText = () => {
+    const clean = text.trim();
+    if (!clean || isRunning) return;
+    const attached = attachments.find((a) => a.mediaId);
+    onSubmit({
+      query: clean,
+      input_mode: attached ? "voice_video" : "text",
+      media_id: attached?.mediaId ?? null,
+      has_captured_frame: Boolean(attached?.mediaId),
+    });
+    setText("");
+    setAttachments([]);
+    setExpanded(false);
+  };
+
+  const orbMode: OrbMode = isRunning
+    ? "ducked"
+    : listeningMode === "video"
+    ? "listening-video"
+    : listeningMode === "voice"
+    ? "listening-voice"
+    : mobileOrbFirst
+    ? "orb-floating"
+    : expanded
+    ? "peek-expanded"
+    : "peek-collapsed";
+
+  const hasText = text.trim().length > 0 || attachments.length > 0;
+  const policyLabel = policyMode === "auto" ? "Auto" : policyMode === "eco" ? "Eco" : "High Assurance";
+
+  return (
+    <div className="relative flex w-full flex-col items-center pt-4">
+      <div className="relative flex w-full flex-col items-center">
+        {/* Kairo WebGL Orb anchored cleanly */}
+        <KairoOrb
+          mode={orbMode}
+          typingGaze={expanded && text.length > 0}
+          audioBands={audioBands}
+          trayOffsetPx={expanded && attachments.length > 0 ? 64 : 0}
+          onClick={() => {
+            if (mobileOrbFirst) setMobileOrbFirst(false);
+            else if (!expanded) {
+              setExpanded(true);
+              setTimeout(() => textareaRef.current?.focus(), 60);
+            }
+          }}
+          onHoldStart={() => void startVoiceCapture()}
+          onHoldEnd={() => void stopVoiceCapture(true)}
+        />
+
+        {/* Pre-Armed Live Video Card */}
+        <KairoVideoStage
+          active={listeningMode === "video"}
+          audioBands={audioBands}
+          onFrameUploaded={(mid) => {
+            capturedMediaIdRef.current = mid;
+          }}
+          onClose={() => void stopVoiceCapture(false)}
+        />
+
+        {/* State 1: Liquid-Glass Processing Capsule while running */}
+        {isRunning ? (
+          <KairoPillFluid stage={stageText || "Routing..."} settling={stageText === "Done"} onStop={onAbort} />
+        ) : listeningMode !== "none" ? (
+          /* State 2: Listening Pill */
+          <div className="kairo-dock-bar is-expanded flex h-[46px] w-[min(360px,calc(100vw-32px))] items-center justify-between rounded-[23px] px-4">
+            <div className="flex items-center gap-2.5">
+              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#ff5555]" />
+              <span className="text-[13px] font-medium text-[#f5f6f8]">
+                {listeningMode === "video" ? "Listening + Live Cam..." : "Listening..."}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void stopVoiceCapture(true)}
+              className="flex h-[32px] w-[32px] items-center justify-center rounded-full bg-[#ff5555] text-[#f5f6f8] transition-transform active:scale-95"
+              title="Finish speaking"
+            >
+              <Stop weight="fill" size={14} />
+            </button>
+          </div>
+        ) : mobileOrbFirst ? (
+          <div className="h-[190px]" />
+        ) : (
+          /* State 3: Morphing Chat Bar (Collapsed 340x52 <-> Expanded 500x112-198) */
+          <div className="relative flex w-full flex-col items-center">
+            {/* Sliding Attachment Tray */}
+            {expanded && attachments.length > 0 && (
+              <div className="flex h-[64px] w-[min(476px,calc(100vw-48px))] items-center gap-2.5 rounded-t-[16px] border border-b-0 border-white/10 bg-[#141518] px-3">
+                {attachments.map((att) => (
+                  <div key={att.id} className="group relative h-[46px] w-[46px] overflow-hidden rounded-[8px] border border-white/15">
+                    <img
+                      src={att.previewUrl}
+                      alt="Attached frame"
+                      onClick={() => setLightboxUrl(att.previewUrl)}
+                      className="h-full w-full cursor-pointer object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                      className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-opacity group-hover:opacity-100"
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div
+              onClick={() => {
+                if (!expanded) {
+                  setExpanded(true);
+                  setTimeout(() => textareaRef.current?.focus(), 40);
+                }
+              }}
+              className={`kairo-dock-bar relative flex flex-col justify-between overflow-hidden ${
+                expanded
+                  ? "is-expanded min-h-[112px] w-[min(500px,calc(100vw-32px))] rounded-[22px] px-4 py-3"
+                  : "h-[52px] w-[min(340px,calc(100vw-32px))] cursor-text rounded-[26px] px-3.5 py-2"
+              }`}
+            >
+              {!expanded ? (
+                <div className="flex h-full items-center justify-between gap-2">
+                  <span className="truncate pl-1 text-[13.5px] text-[#828794]">
+                    {videoArmed ? "Video armed — tap Mic to talk live" : "Ask Kairo anything..."}
+                  </span>
+                  <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => setVideoArmed((v) => !v)}
+                      title={videoArmed ? "Disarm camera" : "Arm live camera for voice"}
+                      className={`flex h-[34px] w-[34px] items-center justify-center rounded-full transition-colors ${
+                        videoArmed
+                          ? "bg-[#f5f6f8] text-[#0f0f0f]"
+                          : "bg-[#21242c] text-[#a6aab4] hover:text-[#f5f6f8]"
+                      }`}
+                    >
+                      <VideoCamera size={16} weight={videoArmed ? "fill" : "regular"} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceCapture()}
+                      title="Voice input (or hold Space)"
+                      className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
+                    >
+                      <Microphone size={16} />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <textarea
+                    ref={textareaRef}
+                    value={text}
+                    rows={2}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendText();
+                      } else if (e.key === "Escape" && !text.trim() && attachments.length === 0) {
+                        setExpanded(false);
+                      }
+                    }}
+                    placeholder={
+                      videoArmed
+                        ? "Video armed — tap Mic to talk live, or type here..."
+                        : "Ask Kairo anything... (Enter to send, hold Space for voice)"
+                    }
+                    className="w-full resize-none bg-transparent text-[14px] leading-relaxed text-[#f5f6f8] placeholder-[#828794] focus:outline-none"
+                  />
+
+                  <div className="mt-2 flex items-center justify-between">
+                    {/* Bottom-left minimal controls: + attach & borderless SlidersHorizontal + Policy */}
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        title="Attach image"
+                        className="flex h-7 w-7 items-center justify-center rounded-full bg-[#21242c] text-[#a6aab4] transition-colors hover:text-[#f5f6f8]"
+                      >
+                        <Plus size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onCyclePolicy}
+                        title="Cycle routing policy (Auto / Eco / High Assurance)"
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#a6aab4] transition-colors hover:text-[#f5f6f8]"
+                      >
+                        <SlidersHorizontal size={15} />
+                        <span>{policyLabel}</span>
+                      </button>
+                    </div>
+
+                    {/* Bottom-right action pair: Camera Pre-Arm + Mic/Send */}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setVideoArmed((v) => !v)}
+                        title={videoArmed ? "Disarm camera" : "Arm live camera for voice"}
+                        className={`flex h-[34px] w-[34px] items-center justify-center rounded-full transition-colors ${
+                          videoArmed
+                            ? "bg-[#f5f6f8] text-[#0f0f0f]"
+                            : "bg-[#21242c] text-[#a6aab4] hover:text-[#f5f6f8]"
+                        }`}
+                      >
+                        <VideoCamera size={16} weight={videoArmed ? "fill" : "regular"} />
+                      </button>
+                      {hasText ? (
+                        <button
+                          type="button"
+                          onClick={handleSendText}
+                          title="Send"
+                          className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
+                        >
+                          <ArrowUp size={16} weight="bold" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void startVoiceCapture()}
+                          title="Voice input (or hold Space)"
+                          className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
+                        >
+                          <Microphone size={16} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleAttachFiles(e.target.files)}
+      />
+
+      {lightboxUrl && (
+        <div
+          onClick={() => setLightboxUrl(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+        >
+          <img src={lightboxUrl} alt="Attachment preview" className="max-h-[80vh] max-w-[90vw] rounded-xl border border-white/15" />
+        </div>
+      )}
+    </div>
+  );
+}
