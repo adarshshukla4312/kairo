@@ -9,7 +9,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { transcribeAudio, uploadMedia } from "../../api/client";
-import type { InputMode, PolicyMode, STTTelemetry } from "../../types/kairo";
+import type { InputMode, STTTelemetry } from "../../types/kairo";
 import { KairoOrb, type OrbMode } from "./KairoOrb";
 import { KairoPillFluid } from "./KairoPillFluid";
 import { KairoVideoStage } from "./KairoVideoStage";
@@ -22,8 +22,6 @@ interface AttachedImage {
 }
 
 interface KairoChatDockProps {
-  policyMode: PolicyMode;
-  onCyclePolicy: () => void;
   isRunning: boolean;
   stageText: string;
   onAbort: () => void;
@@ -37,8 +35,6 @@ interface KairoChatDockProps {
 }
 
 export function KairoChatDock({
-  policyMode,
-  onCyclePolicy,
   isRunning,
   stageText,
   onAbort,
@@ -326,7 +322,6 @@ export function KairoChatDock({
     : "peek-collapsed";
 
   const hasText = text.trim().length > 0 || attachments.length > 0;
-  const policyLabel = policyMode === "auto" ? "Auto" : policyMode === "eco" ? "Eco" : "High Assurance";
 
   const dockWidthClass = isRunning || isVoicePill
     ? "w-[min(360px,calc(100vw-32px))]"
@@ -516,15 +511,13 @@ export function KairoChatDock({
                       >
                         <Plus size={15} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={onCyclePolicy}
-                        title="Cycle routing policy (Auto / Eco / High Assurance)"
-                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#a6aab4] transition-colors hover:text-[#f5f6f8]"
+                      <span
+                        title="Automatic adaptive routing"
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#828794]"
                       >
-                        <SlidersHorizontal size={15} />
-                        <span>{policyLabel}</span>
-                      </button>
+                        <SlidersHorizontal size={14} />
+                        <span>Auto</span>
+                      </span>
                     </div>
 
                     {/* Bottom-right action pair: Camera Pre-Arm + Mic/Send */}

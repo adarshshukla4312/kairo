@@ -15,6 +15,8 @@ declare module "@phosphor-icons/react" {
   export const CaretDown: Icon;
   export const CaretRight: Icon;
   export const CaretUp: Icon;
+  export const ChartBar: Icon;
+  export const ChatCircleText: Icon;
   export const Check: Icon;
   export const CheckCircle: Icon;
   export const Clock: Icon;

@@ -1,5 +1,5 @@
-import { Component, type ReactNode, useEffect, useRef, useState } from "react";
-import { fetchHealth, streamInfer } from "./api/client";
+import { Component, type ReactNode, useRef, useState } from "react";
+import { streamInfer } from "./api/client";
 import { BenchmarksView } from "./components/control-room/BenchmarksView";
 import { CompareView } from "./components/control-room/CompareView";
 import {
@@ -12,9 +12,7 @@ import { TopControlBar, type ControlRoomTab } from "./components/control-room/To
 import { TraceDrawer } from "./components/control-room/TraceDrawer";
 import { KairoChatDock } from "./components/kairo/KairoChatDock";
 import type {
-  HealthStatus,
   InputMode,
-  PolicyMode,
   STTTelemetry,
   TelemetryTrace,
 } from "./types/kairo";
@@ -45,22 +43,12 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ControlRoomTab>("chat");
-  const [policyMode, setPolicyMode] = useState<PolicyMode>("auto");
-  const [health, setHealth] = useState<HealthStatus | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [dagTrace, setDagTrace] = useState<TelemetryTrace | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [stageText, setStageText] = useState("Routing...");
   const [tracesOpen, setTracesOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    void fetchHealth().then(setHealth).catch(() => undefined);
-  }, []);
-
-  const cyclePolicy = () => {
-    setPolicyMode((p) => (p === "auto" ? "eco" : p === "eco" ? "high_assurance" : "auto"));
-  };
 
   const handleSubmit = async (payload: {
     query: string;
@@ -83,7 +71,7 @@ export default function App() {
         {
           query: payload.query,
           input_mode: payload.input_mode,
-          policy_mode: policyMode,
+          policy_mode: "auto",
           media_id: payload.media_id,
           has_captured_frame: payload.has_captured_frame,
           stt: payload.stt,
@@ -121,6 +109,10 @@ export default function App() {
   };
 
   const isEmpty = turns.length === 0;
+  const sessionTraces: TelemetryTrace[] = turns
+    .map((t) => t.trace)
+    .filter((tr): tr is TelemetryTrace => Boolean(tr))
+    .reverse();
 
   return (
     <ErrorBoundary>
@@ -128,9 +120,6 @@ export default function App() {
         <TopControlBar
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          policyMode={policyMode}
-          onPolicyChange={setPolicyMode}
-          health={health}
           onOpenTraces={() => setTracesOpen(true)}
         />
 
@@ -138,15 +127,13 @@ export default function App() {
           <main className="flex min-h-0 flex-1 overflow-hidden">
             {isEmpty ? (
               /* Centered Composer-First Welcome (Zero Bento Card Grid) */
-              <div className="flex flex-1 flex-col items-center justify-center px-4 pb-10">
+              <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12">
                 <h1 className="mb-10 text-center text-[26px] font-medium tracking-[-0.03em] text-[#f5f6f8] sm:text-[28px]">
                   What can Kairo figure out?
                 </h1>
 
-                <div className="w-full max-w-[540px]">
+                <div className="mb-2 w-full max-w-[540px]">
                   <KairoChatDock
-                    policyMode={policyMode}
-                    onCyclePolicy={cyclePolicy}
                     isRunning={isRunning}
                     stageText={stageText}
                     onAbort={handleAbort}
@@ -169,7 +156,7 @@ export default function App() {
               </div>
             ) : (
               /* Active Editorial Conversation Stream + Docked Composer */
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-4">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-8">
                 <ConversationStream
                   turns={turns}
                   selectedTraceId={dagTrace?.trace_id ?? null}
@@ -178,8 +165,6 @@ export default function App() {
 
                 <div className="shrink-0 pt-2">
                   <KairoChatDock
-                    policyMode={policyMode}
-                    onCyclePolicy={cyclePolicy}
                     isRunning={isRunning}
                     stageText={stageText}
                     onAbort={handleAbort}
@@ -195,7 +180,7 @@ export default function App() {
 
         {activeTab === "compare" && (
           <main className="min-h-0 flex-1 overflow-y-auto">
-            <CompareView policyMode={policyMode} />
+            <CompareView policyMode="auto" />
           </main>
         )}
 
@@ -207,12 +192,9 @@ export default function App() {
 
         <TraceDrawer
           open={tracesOpen}
+          sessionTraces={sessionTraces}
           onClose={() => setTracesOpen(false)}
           onSelectTrace={(tr) => {
-            setTurns((prev) => {
-              if (prev.some((t) => t.trace?.trace_id === tr.trace_id)) return prev;
-              return [...prev, { id: tr.trace_id, query: tr.query, trace: tr }];
-            });
             setDagTrace(tr);
             setActiveTab("chat");
           }}
