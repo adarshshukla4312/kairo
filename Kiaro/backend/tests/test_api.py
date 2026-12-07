@@ -65,6 +65,10 @@ def test_health_infer_traces_and_benchmarks(tmp_path: Path) -> None:
     assert "v4" in r_bench.json()
     assert "embedding_routers" in r_bench.json()
 
+    r_run = client.post("/api/v1/benchmarks/run")
+    assert r_run.status_code == 200
+    assert len(r_run.json()["cases"]) == 5
+
 
 def test_sse_stream_and_security_termination(tmp_path: Path) -> None:
     client_ok = _make_test_client(tmp_path, input_prob=0.01)

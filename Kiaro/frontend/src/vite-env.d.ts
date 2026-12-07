@@ -11,6 +11,8 @@ declare module "@phosphor-icons/react" {
   export type Icon = ComponentType<IconProps>;
   export const ArrowUp: Icon;
   export const Camera: Icon;
+  export const CaretDown: Icon;
+  export const CaretUp: Icon;
   export const CheckCircle: Icon;
   export const Clock: Icon;
   export const Code: Icon;

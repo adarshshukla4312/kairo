@@ -130,3 +130,25 @@ export async function fetchBenchmarksReport(): Promise<Record<string, unknown>> 
   if (!res.ok) throw new Error(`Benchmarks fetch failed: ${res.status}`);
   return res.json();
 }
+
+export async function runMiniBenchmark(): Promise<{
+  cases: Array<{
+    expected_plan: string;
+    actual_plan: string;
+    wall_ms: number;
+    under_sla: boolean;
+    llm_calls: number;
+    skipped_clef: boolean;
+    verified: boolean;
+    blocked: boolean;
+    calibrated_conf: number;
+    total_equiv_usd: number;
+    stop_reason: string;
+  }>;
+  under_sla_pct: number;
+  avg_ms: number;
+}> {
+  const res = await fetch("/api/v1/benchmarks/run", { method: "POST" });
+  if (!res.ok) throw new Error(`Mini benchmark failed: ${res.status}`);
+  return res.json();
+}
