@@ -48,6 +48,8 @@ export function KairoChatDock({
   const [expanded, setExpanded] = useState(false);
   const [videoArmed, setVideoArmed] = useState(false);
   const [listeningMode, setListeningMode] = useState<"none" | "voice" | "video">("none");
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<AttachedImage[]>([]);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [audioBands, setAudioBands] = useState<number[]>([0.2, 0.3, 0.25, 0.2, 0.15]);
@@ -58,23 +60,55 @@ export function KairoChatDock({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const recMimeRef = useRef<string>("audio/webm");
   const audioChunksRef = useRef<Blob[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const bandRafRef = useRef<number>(0);
   const capturedMediaIdRef = useRef<string | null>(null);
 
+  // Synchronous capture refs prevent Hold-Space race conditions & stale closures
+  const captureActiveRef = useRef(false);
+  const captureTokenRef = useRef(0);
+  const captureStartMsRef = useRef(0);
+  const listeningModeRef = useRef<"none" | "voice" | "video">("none");
+  const isTranscribingRef = useRef(false);
+  const isRunningRef = useRef(isRunning);
+  const videoArmedRef = useRef(videoArmed);
+  const spaceHeldRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
+  const onSubmitRef = useRef(onSubmit);
+
+  isRunningRef.current = isRunning;
+  videoArmedRef.current = videoArmed;
+  onSubmitRef.current = onSubmit;
+
+  const showNotice = (msg: string) => {
+    setVoiceNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setVoiceNotice(null), 3000);
+  };
+
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth >= 768) setMobileOrbFirst(false);
     };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    };
   }, []);
 
   const stopVoiceCapture = async (submitResult: boolean) => {
+    if (!captureActiveRef.current) return;
+    captureActiveRef.current = false;
+    captureTokenRef.current += 1;
+
     cancelAnimationFrame(bandRafRef.current);
-    const wasVideo = listeningMode === "video";
+    const wasVideo = listeningModeRef.current === "video";
+    const elapsedMs = performance.now() - captureStartMsRef.current;
+    listeningModeRef.current = "none";
     setListeningMode("none");
 
     const rec = mediaRecRef.current;
@@ -83,7 +117,11 @@ export function KairoChatDock({
     if (rec && rec.state !== "inactive") {
       await new Promise<void>((resolve) => {
         rec.onstop = () => resolve();
-        rec.stop();
+        try {
+          rec.stop();
+        } catch {
+          resolve();
+        }
       });
     }
 
@@ -92,49 +130,86 @@ export function KairoChatDock({
     await audioCtxRef.current?.close().catch(() => undefined);
     audioCtxRef.current = null;
 
-    if (!submitResult) return;
-    const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+    const chunks = audioChunksRef.current;
     audioChunksRef.current = [];
-    if (blob.size < 400) return;
+    if (!submitResult) return;
 
+    const blob = new Blob(chunks, { type: recMimeRef.current || "audio/webm" });
+    if (elapsedMs < 260 || blob.size < 600) {
+      showNotice("Hold Space while speaking, then release");
+      return;
+    }
+
+    isTranscribingRef.current = true;
+    setIsTranscribing(true);
     try {
       const { text: transcript, stt } = await transcribeAudio(blob);
       if (transcript.trim()) {
         const mid = capturedMediaIdRef.current;
         capturedMediaIdRef.current = null;
-        onSubmit({
+        onSubmitRef.current({
           query: transcript.trim(),
           input_mode: wasVideo ? "voice_video" : "voice",
           media_id: wasVideo ? mid : null,
           has_captured_frame: wasVideo && Boolean(mid),
           stt,
         });
+      } else {
+        showNotice("No speech detected — try again");
       }
     } catch {
-      // If STT fails, keep composer accessible
+      showNotice("Couldn't transcribe voice — check mic and try again");
+    } finally {
+      isTranscribingRef.current = false;
+      setIsTranscribing(false);
     }
   };
 
   const startVoiceCapture = async () => {
-    if (isRunning || listeningMode !== "none") return;
-    const mode = videoArmed ? "video" : "voice";
+    if (isRunningRef.current || captureActiveRef.current || isTranscribingRef.current) return;
+    captureActiveRef.current = true;
+    captureTokenRef.current += 1;
+    const token = captureTokenRef.current;
+    captureStartMsRef.current = performance.now();
+
+    const mode = videoArmedRef.current ? "video" : "voice";
+    listeningModeRef.current = mode;
     setListeningMode(mode);
     setMobileOrbFirst(false);
+    setVoiceNotice(null);
     audioChunksRef.current = [];
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // If user released Space or cancelled while getUserMedia was pending, clean up immediately
+      if (!captureActiveRef.current || captureTokenRef.current !== token) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       audioStreamRef.current = stream;
 
-      const rec = new MediaRecorder(stream);
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+      const chosenMime =
+        typeof MediaRecorder !== "undefined"
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ""
+          : "";
+      const rec = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      recMimeRef.current = rec.mimeType || chosenMime || "audio/webm";
       mediaRecRef.current = rec;
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
-      rec.start(150);
+      // Start without timeslice so stop() flushes one complete, valid container header + audio payload
+      rec.start();
 
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
+      await ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 32;
@@ -142,6 +217,7 @@ export function KairoChatDock({
       const data = new Uint8Array(analyser.frequencyBinCount);
 
       const pump = () => {
+        if (!captureActiveRef.current) return;
         analyser.getByteFrequencyData(data);
         setAudioBands([
           (data[1] || 20) / 255,
@@ -154,31 +230,52 @@ export function KairoChatDock({
       };
       bandRafRef.current = requestAnimationFrame(pump);
     } catch {
+      captureActiveRef.current = false;
+      listeningModeRef.current = "none";
       setListeningMode("none");
+      showNotice("Microphone unavailable — check browser mic permissions");
     }
   };
 
-  // Hold Space outside input to summon voice/video listening
+  const startVoiceRef = useRef(startVoiceCapture);
+  const stopVoiceRef = useRef(stopVoiceCapture);
+  startVoiceRef.current = startVoiceCapture;
+  stopVoiceRef.current = stopVoiceCapture;
+
+  // Hold Space outside text inputs to summon voice/video listening (stable listener, zero mid-hold rebind)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "BUTTON" || tag === "SELECT") return;
+      if (e.code !== "Space") return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "BUTTON" || tag === "SELECT" || el?.isContentEditable) {
+        return;
+      }
       e.preventDefault();
-      void startVoiceCapture();
+      if (e.repeat || spaceHeldRef.current) return;
+      spaceHeldRef.current = true;
+      void startVoiceRef.current();
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || listeningMode === "none") return;
+      if (e.code !== "Space" || !spaceHeldRef.current) return;
+      spaceHeldRef.current = false;
       e.preventDefault();
-      void stopVoiceCapture(true);
+      void stopVoiceRef.current(true);
+    };
+    const onBlur = () => {
+      if (!spaceHeldRef.current) return;
+      spaceHeldRef.current = false;
+      void stopVoiceRef.current(true);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [listeningMode, videoArmed, isRunning]);
+  }, []);
 
   const handleAttachFiles = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -214,7 +311,9 @@ export function KairoChatDock({
     setExpanded(false);
   };
 
-  const orbMode: OrbMode = isRunning
+  const isVoicePill = listeningMode !== "none" || isTranscribing;
+
+  const orbMode: OrbMode = isRunning || isTranscribing
     ? "ducked"
     : listeningMode === "video"
     ? "listening-video"
@@ -229,22 +328,28 @@ export function KairoChatDock({
   const hasText = text.trim().length > 0 || attachments.length > 0;
   const policyLabel = policyMode === "auto" ? "Auto" : policyMode === "eco" ? "Eco" : "High Assurance";
 
-  const barWidthClass = expanded
+  const dockWidthClass = isRunning || isVoicePill
+    ? "w-[min(360px,calc(100vw-32px))]"
+    : expanded
     ? "w-[min(500px,calc(100vw-32px))]"
     : "w-[min(390px,calc(100vw-32px))]";
 
   return (
     <div className="relative flex w-full flex-col items-center pt-4">
-      <div className={`relative flex flex-col items-center ${isRunning || listeningMode !== "none" || mobileOrbFirst ? "w-full" : barWidthClass}`}>
+      <div
+        className={`relative flex flex-col items-center transition-[width] duration-300 ease-out ${
+          mobileOrbFirst && !isRunning && !isVoicePill ? "w-[180px]" : dockWidthClass
+        }`}
+      >
         {/* Kairo WebGL Orb anchored cleanly to the chat bar width */}
         <KairoOrb
           mode={orbMode}
           typingGaze={expanded && text.length > 0}
           audioBands={audioBands}
-          trayOffsetPx={expanded && attachments.length > 0 ? 64 : 0}
+          trayOffsetPx={!isVoicePill && expanded && attachments.length > 0 ? 64 : 0}
           onClick={() => {
             if (mobileOrbFirst) setMobileOrbFirst(false);
-            else if (!expanded) {
+            else if (!expanded && !isVoicePill) {
               setExpanded(true);
               setTimeout(() => textareaRef.current?.focus(), 60);
             }
@@ -268,31 +373,13 @@ export function KairoChatDock({
           <div className="relative z-20 flex w-full justify-center">
             <KairoPillFluid stage={stageText || "Routing..."} settling={stageText === "Done"} onStop={onAbort} />
           </div>
-        ) : listeningMode !== "none" ? (
-          /* State 2: Listening Pill */
-          <div className="kairo-dock-bar is-expanded relative z-20 flex h-[46px] w-[min(360px,calc(100vw-32px))] items-center justify-between rounded-[23px] px-4">
-            <div className="flex items-center gap-2.5">
-              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#ff5555]" />
-              <span className="text-[13px] font-medium text-[#f5f6f8]">
-                {listeningMode === "video" ? "Listening + Live Cam..." : "Listening..."}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void stopVoiceCapture(true)}
-              className="flex h-[32px] w-[32px] items-center justify-center rounded-full bg-[#ff5555] text-[#f5f6f8] transition-transform active:scale-95"
-              title="Finish speaking"
-            >
-              <Stop weight="fill" size={14} />
-            </button>
-          </div>
-        ) : mobileOrbFirst ? (
+        ) : mobileOrbFirst && !isVoicePill ? (
           <div className="h-[156px]" />
         ) : (
-          /* State 3: Morphing Chat Bar (Collapsed 340x52 <-> Expanded 500x112-198) */
+          /* Single Persistent Morphing Bar: Collapsed <-> Expanded <-> Listening <-> Transcribing */
           <div className="relative z-20 flex w-full flex-col items-center">
             {/* Sliding Attachment Tray */}
-            {expanded && attachments.length > 0 && (
+            {!isVoicePill && expanded && attachments.length > 0 && (
               <div className="flex h-[64px] w-[min(476px,calc(100vw-48px))] items-center gap-2.5 rounded-t-[16px] border border-b-0 border-white/10 bg-[#141518] px-3">
                 {attachments.map((att) => (
                   <div key={att.id} className="group relative h-[46px] w-[46px] overflow-hidden rounded-[8px] border border-white/15">
@@ -319,26 +406,60 @@ export function KairoChatDock({
 
             <div
               onClick={() => {
-                if (!expanded) {
+                if (!expanded && !isVoicePill) {
                   setExpanded(true);
                   setTimeout(() => textareaRef.current?.focus(), 40);
                 }
               }}
-              className={`kairo-dock-bar relative flex flex-col justify-between overflow-hidden ${
-                expanded
-                  ? "is-expanded min-h-[112px] w-[min(500px,calc(100vw-32px))] rounded-[22px] px-4 py-3"
-                  : "h-[52px] w-[min(390px,calc(100vw-32px))] cursor-text rounded-[26px] px-4 py-2"
+              className={`kairo-dock-bar relative flex w-full flex-col justify-between overflow-hidden ${
+                isVoicePill
+                  ? "h-[46px] justify-center rounded-[23px] px-4 py-0"
+                  : expanded
+                  ? "is-expanded min-h-[112px] rounded-[22px] px-4 py-3"
+                  : "h-[52px] cursor-text rounded-[26px] px-4 py-2"
               }`}
             >
-              {!expanded ? (
+              {isTranscribing ? (
+                <div className="flex h-full items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#638cff]" />
+                    <span className="text-[13px] font-medium text-[#f5f6f8]">Transcribing voice...</span>
+                  </div>
+                </div>
+              ) : listeningMode !== "none" ? (
+                <div className="flex h-full items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#ff5555]" />
+                    <span className="text-[13px] font-medium text-[#f5f6f8]">
+                      {listeningMode === "video" ? "Listening + Live Cam..." : "Listening — release Space to send"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.blur();
+                      spaceHeldRef.current = false;
+                      void stopVoiceCapture(true);
+                    }}
+                    className="flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full bg-[#ff5555] text-[#f5f6f8] transition-transform active:scale-95"
+                    title="Finish speaking"
+                  >
+                    <Stop weight="fill" size={14} />
+                  </button>
+                </div>
+              ) : !expanded ? (
                 <div className="flex h-full items-center justify-between gap-2">
                   <span className="truncate pl-1 text-[13.5px] text-[#828794]">
-                    {videoArmed ? "Video armed — tap Mic to talk live" : "Ask Kairo anything..."}
+                    {videoArmed ? "Video armed — hold Space or tap Mic" : "Ask Kairo anything..."}
                   </span>
                   <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
-                      onClick={() => setVideoArmed((v) => !v)}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setVideoArmed((v) => !v);
+                      }}
                       title={videoArmed ? "Disarm camera" : "Arm live camera for voice"}
                       className={`flex h-[34px] w-[34px] items-center justify-center rounded-full transition-colors ${
                         videoArmed
@@ -350,7 +471,10 @@ export function KairoChatDock({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void startVoiceCapture()}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        void startVoiceCapture();
+                      }}
                       title="Voice input (or hold Space)"
                       className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
                     >
@@ -407,7 +531,10 @@ export function KairoChatDock({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setVideoArmed((v) => !v)}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setVideoArmed((v) => !v);
+                        }}
                         title={videoArmed ? "Disarm camera" : "Arm live camera for voice"}
                         className={`flex h-[34px] w-[34px] items-center justify-center rounded-full transition-colors ${
                           videoArmed
@@ -429,7 +556,10 @@ export function KairoChatDock({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void startVoiceCapture()}
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            void startVoiceCapture();
+                          }}
                           title="Voice input (or hold Space)"
                           className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
                         >
@@ -444,6 +574,12 @@ export function KairoChatDock({
           </div>
         )}
       </div>
+
+      {voiceNotice && (
+        <p className="mt-2 text-[12px] text-[#828794]" role="status" aria-live="polite">
+          {voiceNotice}
+        </p>
+      )}
 
       <input
         ref={fileInputRef}

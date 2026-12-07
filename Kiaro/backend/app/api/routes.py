@@ -115,7 +115,11 @@ def build_router(
         if not hasattr(hub, "call_groq_stt"):
             raise HTTPException(status_code=501, detail="STT provider unavailable")
         try:
-            text, stt = hub.call_groq_stt(raw, filename=file.filename or "audio.webm")
+            text, stt = hub.call_groq_stt(
+                raw,
+                filename=file.filename or "audio.webm",
+                content_type=file.content_type or "audio/webm",
+            )
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"STT upstream error: {exc}") from exc
         return {"text": text, "stt": stt.model_dump()}

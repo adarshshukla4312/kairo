@@ -33,9 +33,14 @@ export async function uploadMedia(blob: Blob, filename = "frame.webp"): Promise<
 
 export async function transcribeAudio(blob: Blob): Promise<{ text: string; stt: STTTelemetry }> {
   const fd = new FormData();
-  fd.append("file", blob, "speech.webm");
+  const mime = (blob.type || "audio/webm").toLowerCase();
+  const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : "webm";
+  fd.append("file", blob, `speech.${ext}`);
   const res = await fetch("/api/v1/audio/transcribe", { method: "POST", body: fd });
-  if (!res.ok) throw new Error(`STT failed: ${res.status}`);
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`STT failed (${res.status}): ${detail.slice(0, 140)}`);
+  }
   return res.json();
 }
 

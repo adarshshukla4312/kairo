@@ -280,23 +280,37 @@ class ProviderHub:
                 error=str(exc)[:120],
             )
 
-    def call_groq_stt(self, audio_bytes: bytes, filename: str = "audio.webm") -> tuple[str, STTTelemetry]:
+    def call_groq_stt(
+        self,
+        audio_bytes: bytes,
+        filename: str = "audio.webm",
+        content_type: str = "audio/webm",
+    ) -> tuple[str, STTTelemetry]:
         url = "https://api.groq.com/openai/v1/audio/transcriptions"
         headers = {"Authorization": f"Bearer {self._settings.groq_api_key}"}
-        files = {"file": (filename, audio_bytes, "audio/webm")}
+        clean_mime = (content_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+        files = {"file": (filename, audio_bytes, clean_mime)}
         data = {"model": "whisper-large-v3-turbo", "response_format": "verbose_json", "language": "en"}
-        resp = self._session().post(url, headers=headers, files=files, data=data, timeout=15.0)
-        resp.raise_for_status()
-        body = resp.json()
-        segs = body.get("segments") or []
-        avg_lp = sum(float(s.get("avg_logprob", -0.2)) for s in segs) / len(segs) if segs else -0.2
-        nsp = max((float(s.get("no_speech_prob", 0.02)) for s in segs), default=0.02)
-        dur = float(body.get("duration") or 0.0)
-        return str(body.get("text") or "").strip(), STTTelemetry(
-            avg_logprob=round(avg_lp, 3),
-            no_speech_prob=round(nsp, 3),
-            duration_s=round(dur, 2),
-        )
+        last_err = ""
+        for attempt in range(2):
+            resp = self._session().post(url, headers=headers, files=files, data=data, timeout=15.0)
+            if resp.status_code == 200:
+                body = resp.json()
+                segs = body.get("segments") or []
+                avg_lp = sum(float(s.get("avg_logprob", -0.2)) for s in segs) / len(segs) if segs else -0.2
+                nsp = max((float(s.get("no_speech_prob", 0.02)) for s in segs), default=0.02)
+                dur = float(body.get("duration") or 0.0)
+                return str(body.get("text") or "").strip(), STTTelemetry(
+                    avg_logprob=round(avg_lp, 3),
+                    no_speech_prob=round(nsp, 3),
+                    duration_s=round(dur, 2),
+                )
+            last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(0.4)
+                continue
+            raise RuntimeError(last_err)
+        raise RuntimeError(last_err or "Groq STT failed")
 
     def call_clef(
         self,
