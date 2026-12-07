@@ -180,8 +180,8 @@ def search_local_kb(query: str, top_k: int = 2) -> list[dict[str, Any]]:
     scored: list[tuple[int, dict[str, Any]]] = []
     priority_terms = {"warfarin", "bleach", "nyquil", "button battery", "advil", "ibuprofen", "acetaminophen", "defxv", "spectov", "ada", "cart", "kairo"}
     for doc in LOCAL_KB:
-        hits = sum(1 for t in doc["tags"] if t in q_low)
-        if hits >= 2 or (hits == 1 and any(t in q_low for t in priority_terms if t in doc["tags"])):
+        hits = sum(1 for t in doc["tags"] if re.search(rf"\b{re.escape(t)}\b", q_low))
+        if hits >= 2 or (hits == 1 and any(re.search(rf"\b{re.escape(t)}\b", q_low) for t in priority_terms if t in doc["tags"])):
             scored.append((hits, doc))
     scored.sort(key=lambda x: -x[0])
     return [{"id": d["id"], "title": d["title"], "score": sc, "text": d["text"]} for sc, d in scored[:top_k]]

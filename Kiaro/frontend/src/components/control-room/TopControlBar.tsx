@@ -10,9 +10,6 @@ interface TopControlBarProps {
   onPolicyChange: (mode: PolicyMode) => void;
   health: HealthStatus | null;
   onOpenTraces: () => void;
-  showTelemetryToggle?: boolean;
-  telemetryOpen?: boolean;
-  onToggleTelemetry?: () => void;
 }
 
 export function TopControlBar({
@@ -22,43 +19,32 @@ export function TopControlBar({
   onPolicyChange,
   health,
   onOpenTraces,
-  showTelemetryToggle,
-  telemetryOpen,
-  onToggleTelemetry,
 }: TopControlBarProps) {
-  const dots: Array<{ label: string; ok: boolean; tip: string }> = [
-    {
-      label: "ONNX",
-      ok: Boolean(health?.onnx_gates_loaded),
-      tip: health?.onnx_gates_loaded ? "Local INT8 Simple & Web Gates ready (~19 ms)" : "ONNX gates unavailable",
-    },
-    {
-      label: "Clef",
-      ok: Boolean(health?.providers?.cloudflare),
-      tip: health?.providers?.cloudflare ? "Cloudflare Clef-Omni 7-signal router" : "Clef fallback active",
-    },
-    {
-      label: "Groq",
-      ok: Boolean(health?.providers?.groq),
-      tip: `Groq LPU (${health?.ewma_ms?.["qwen/qwen3.8-27b:none"]?.ms ?? 250} ms EWMA)`,
-    },
-    {
-      label: "OR",
-      ok: Boolean(health?.providers?.openrouter),
-      tip: `OpenRouter Cross-Provider (${health?.ewma_ms?.["deepseek/deepseek-v4.1-flash-1017:none"]?.ms ?? 920} ms EWMA)`,
-    },
-  ];
+  const allReady = Boolean(
+    health?.onnx_gates_loaded &&
+      health?.providers?.groq &&
+      health?.providers?.cloudflare
+  );
+
+  const healthTooltip = health
+    ? [
+        `Local Gates: ${health.onnx_gates_loaded ? "Ready" : "Unavailable"}`,
+        `Intent Router: ${health.providers?.cloudflare ? "Ready" : "Fallback"}`,
+        `Fast Inference: ${health.providers?.groq ? "Ready" : "Offline"}`,
+        `Cross-Provider: ${health.providers?.openrouter ? "Ready" : "Offline"}`,
+      ].join(" · ")
+    : "Checking engine status...";
 
   const tabs: Array<{ id: ControlRoomTab; label: string; icon: typeof Cpu }> = [
-    { id: "chat", label: "Agent Chat", icon: Cpu },
+    { id: "chat", label: "Chat", icon: Cpu },
     { id: "compare", label: "Compare", icon: Scales },
     { id: "benchmarks", label: "Benchmarks", icon: Flask },
   ];
 
   return (
-    <header className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#262932] bg-[#0f0f0f] px-4 lg:px-5">
-      {/* Left: KAIRO lockup + live provider dots */}
-      <div className="flex items-center gap-4">
+    <header className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#262932] bg-[#0f0f0f] px-4 lg:px-6">
+      {/* Left: KAIRO lockup + single clean Online indicator */}
+      <div className="flex items-center gap-3.5">
         <a
           href="#top"
           onClick={(e) => {
@@ -70,22 +56,17 @@ export function TopControlBar({
           <img src="/brand/kairo-lockup-dark.svg" alt="KAIRO" className="h-[22px] w-auto" />
         </a>
 
-        <div className="hidden items-center gap-2.5 border-l border-[#262932] pl-3.5 sm:flex">
-          {dots.map((d) => (
-            <span
-              key={d.label}
-              title={d.tip}
-              className="font-mono-tabular inline-flex items-center gap-1.5 text-[11px] text-[#828794]"
-            >
-              <span
-                className={`h-[6px] w-[6px] rounded-full ${
-                  d.ok ? "bg-[#33d17a]" : "bg-[#f5a524]"
-                }`}
-              />
-              {d.label}
-            </span>
-          ))}
-        </div>
+        <span
+          title={healthTooltip}
+          className="hidden items-center gap-1.5 rounded-full border border-[#262932] bg-[#141518] px-2.5 py-0.5 text-[11.5px] text-[#a6aab4] sm:inline-flex"
+        >
+          <span
+            className={`h-[6px] w-[6px] rounded-full ${
+              allReady ? "bg-[#33d17a]" : "bg-[#f5a524]"
+            }`}
+          />
+          {allReady ? "Online" : "Degraded"}
+        </span>
       </div>
 
       {/* Center: 3-view segmented navigation */}
@@ -115,9 +96,9 @@ export function TopControlBar({
         })}
       </nav>
 
-      {/* Right: Policy Mode + Traces Drawer + Responsive Telemetry toggle */}
+      {/* Right: Friendly Policy Mode + Conversation History */}
       <div className="flex items-center gap-2">
-        <div className="hidden items-center gap-1 rounded-[8px] border border-[#262932] bg-[#141518] px-2.5 py-1 md:flex">
+        <div className="hidden items-center gap-1.5 rounded-[8px] border border-[#262932] bg-[#141518] px-2.5 py-1 md:flex">
           <SlidersHorizontal size={14} className="text-[#828794]" />
           <select
             aria-label="Routing policy mode"
@@ -125,35 +106,21 @@ export function TopControlBar({
             onChange={(e) => onPolicyChange(e.target.value as PolicyMode)}
             className="bg-transparent text-[12.5px] font-medium text-[#f5f6f8] focus:outline-none"
           >
-            <option value="auto" className="bg-[#181a1f]">Auto</option>
+            <option value="auto" className="bg-[#181a1f]">Balanced</option>
             <option value="eco" className="bg-[#181a1f]">Eco</option>
-            <option value="high_assurance" className="bg-[#181a1f]">High Assurance</option>
+            <option value="high_assurance" className="bg-[#181a1f]">Max Safety</option>
           </select>
         </div>
 
         <button
           type="button"
-          aria-label="Trace history"
+          aria-label="History"
           onClick={onOpenTraces}
-          className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#262932] bg-[#21242b] px-3 text-[13px] font-medium text-[#f5f6f8] transition-colors hover:border-[#363b47] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff]"
+          className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#262932] bg-[#181a1f] px-3 text-[13px] font-medium text-[#a6aab4] transition-colors hover:border-[#363b47] hover:text-[#f5f6f8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff]"
         >
           <Clock size={15} />
-          <span className="hidden sm:inline">Traces</span>
+          <span className="hidden sm:inline">History</span>
         </button>
-
-        {showTelemetryToggle && onToggleTelemetry && (
-          <button
-            type="button"
-            onClick={onToggleTelemetry}
-            className={`inline-flex h-[34px] items-center rounded-[8px] border px-3 text-[13px] font-medium xl:hidden ${
-              telemetryOpen
-                ? "border-[#638cff] bg-[#181a1f] text-[#638cff]"
-                : "border-[#262932] bg-[#21242b] text-[#f5f6f8]"
-            }`}
-          >
-            Inspector
-          </button>
-        )}
       </div>
     </header>
   );

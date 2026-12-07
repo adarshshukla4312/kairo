@@ -10,9 +10,12 @@ declare module "@phosphor-icons/react" {
   }
   export type Icon = ComponentType<IconProps>;
   export const ArrowUp: Icon;
+  export const Brain: Icon;
   export const Camera: Icon;
   export const CaretDown: Icon;
+  export const CaretRight: Icon;
   export const CaretUp: Icon;
+  export const Check: Icon;
   export const CheckCircle: Icon;
   export const Clock: Icon;
   export const Code: Icon;
@@ -23,8 +26,13 @@ declare module "@phosphor-icons/react" {
   export const Gauge: Icon;
   export const GitBranch: Icon;
   export const Globe: Icon;
+  export const Info: Icon;
   export const Lightning: Icon;
+  export const ListChecks: Icon;
+  export const LockKey: Icon;
+  export const MagnifyingGlass: Icon;
   export const Microphone: Icon;
+  export const Path: Icon;
   export const Play: Icon;
   export const Plus: Icon;
   export const Scales: Icon;
