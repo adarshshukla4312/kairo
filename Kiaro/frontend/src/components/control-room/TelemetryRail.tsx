@@ -63,7 +63,7 @@ export function TelemetryRail({ trace }: TelemetryRailProps) {
   return (
     <aside
       aria-label="Telemetry Inspector"
-      className="flex flex-col gap-3 overflow-y-auto rounded-[12px] border border-[#1c1e24] bg-[#141518] p-3.5"
+      className="flex w-full min-w-0 flex-col gap-3 overflow-y-auto rounded-[12px] border border-[#1c1e24] bg-[#141518] p-3.5"
     >
       {/* Card 1: ONNX Gates & Clef 7-Signal Routing */}
       <div className="rounded-[12px] border border-[#262932] bg-[#181a1f] p-4">

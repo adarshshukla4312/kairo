@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Component, type ReactNode, useEffect, useRef, useState } from "react";
+import { X } from "@phosphor-icons/react";
 import { fetchHealth, streamInfer } from "./api/client";
 import { BenchmarksView } from "./components/control-room/BenchmarksView";
 import { CompareView } from "./components/control-room/CompareView";
@@ -16,6 +17,30 @@ import type {
   STTTelemetry,
   TelemetryTrace,
 } from "./types/kairo";
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
+  state = { hasError: false, message: "" };
+  static getDerivedStateFromError(err: Error) {
+    return { hasError: true, message: err.message };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center bg-[#0f0f0f] p-6 text-[#f5f6f8]">
+          <p className="text-[15px] font-medium text-[#ff5555]">UI Render Error: {this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: "" })}
+            className="mt-3 rounded-[8px] bg-[#0007cd] px-4 py-2 text-[13px] font-medium text-[#f5f6f8]"
+          >
+            Recover
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ControlRoomTab>("chat");
@@ -108,7 +133,8 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0f0f0f] text-[#f5f6f8]">
+    <ErrorBoundary>
+      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0f0f0f] text-[#f5f6f8]">
       <TopControlBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -124,7 +150,7 @@ export default function App() {
       {activeTab === "chat" && (
         <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 xl:grid-cols-[minmax(0,1.35fr)_400px]">
           {/* Primary Stage: DAG + Conversation Stream + Kairo Morphing Chat Dock */}
-          <div className="flex min-h-0 flex-col gap-3">
+          <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-x-hidden">
             <ExecutionDag
               nodes={liveNodes}
               isStreaming={isRunning}
@@ -158,9 +184,22 @@ export default function App() {
           {/* Telemetry Inspector Rail */}
           <div
             className={`${
-              telemetryOpen ? "fixed inset-y-[56px] right-0 z-40 w-[380px] bg-[#0f0f0f] p-3" : "hidden"
-            } min-h-0 xl:static xl:block xl:w-auto xl:p-0`}
+              telemetryOpen ? "fixed inset-y-[56px] right-0 z-40 w-full max-w-[360px] overflow-y-auto overflow-x-hidden border-l border-[#262932] bg-[#0f0f0f] p-3" : "hidden"
+            } min-h-0 min-w-0 xl:static xl:block xl:w-auto xl:max-w-none xl:border-l-0 xl:p-0`}
           >
+            {telemetryOpen && (
+              <div className="mb-2 flex items-center justify-between xl:hidden">
+                <span className="text-[12px] font-medium text-[#a6aab4]">Telemetry Inspector</span>
+                <button
+                  type="button"
+                  aria-label="Close telemetry inspector"
+                  onClick={() => setTelemetryOpen(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#181a1f] text-[#a6aab4] hover:text-[#f5f6f8]"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
             <TelemetryRail trace={activeTrace} />
           </div>
         </main>
@@ -187,6 +226,7 @@ export default function App() {
           setActiveTab("chat");
         }}
       />
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

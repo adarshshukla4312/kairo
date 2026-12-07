@@ -33,10 +33,7 @@ def build_router(
     def health() -> dict[str, Any]:
         p_status = hub.provider_status() if hasattr(hub, "provider_status") else {}
         ewma = hub.ledger.snapshot() if hasattr(hub, "ledger") else {}
-        onnx_loaded = bool(
-            getattr(gates, "_scores", None) is not None
-            or (hasattr(gates, "_simple") and gates._simple.is_available() and gates._web.is_available())
-        )
+        onnx_loaded = bool(gates.is_loaded()) if hasattr(gates, "is_loaded") else False
         return {
             "status": "ok",
             "onnx_gates_loaded": onnx_loaded,
@@ -62,10 +59,18 @@ def build_router(
             loop.call_soon_threadsafe(queue.put_nowait, (event, payload))
 
         def _worker() -> None:
+            emitted_final = False
+
+            def wrapped_sink(event: str, payload: dict[str, Any]) -> None:
+                nonlocal emitted_final
+                if event == "final_response":
+                    emitted_final = True
+                sink(event, payload)
+
             try:
-                trace = orchestrator.run(req, event_sink=sink)
+                trace = orchestrator.run(req, event_sink=wrapped_sink)
                 trace_store.save(trace)
-                if trace.blocked:
+                if not emitted_final:
                     sink("final_response", trace.model_dump())
             finally:
                 loop.call_soon_threadsafe(queue.put_nowait, None)
@@ -109,7 +114,10 @@ def build_router(
             raise HTTPException(status_code=400, detail="Empty audio upload")
         if not hasattr(hub, "call_groq_stt"):
             raise HTTPException(status_code=501, detail="STT provider unavailable")
-        text, stt = hub.call_groq_stt(raw, filename=file.filename or "audio.webm")
+        try:
+            text, stt = hub.call_groq_stt(raw, filename=file.filename or "audio.webm")
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"STT upstream error: {exc}") from exc
         return {"text": text, "stt": stt.model_dump()}
 
     @router.post("/compare", response_model=CompareResponse)

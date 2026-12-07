@@ -29,6 +29,7 @@ from app.engine.confidence import calibrated_confidence
 from app.engine.reconciler import check_numeric_consistency, infer_stance, reconcile_cross_family
 from app.media.compress import compress_image_for_vlm
 from app.media.store import MediaStore
+from app.providers.hub import safe_parse_json
 from app.routing.deterministic import check_mode3_vision_gate
 from app.tools.local_tools import speculative_local_prefetch
 
@@ -72,6 +73,7 @@ class GuardSeam(Protocol):
 
 class GateSeam(Protocol):
     def evaluate(self, query: str, stt: Any = None) -> EmbeddingGateScores: ...
+    def is_loaded(self) -> bool: ...
 
 
 class ProviderSeam(Protocol):
@@ -121,19 +123,6 @@ def _compute_cost(calls: list[CallTelemetry]) -> tuple[CostBreakdown, int, int, 
         r_tok,
         llm_n,
     )
-
-
-def _safe_parse_json(text: str) -> dict[str, Any]:
-    raw = text.strip()
-    if raw.startswith("```"):
-        raw = "\n".join(line for line in raw.splitlines() if not line.strip().startswith("```"))
-    s, e = raw.find("{"), raw.rfind("}")
-    if s != -1 and e > s:
-        try:
-            return json.loads(raw[s : e + 1])
-        except Exception:
-            pass
-    return {"raw": raw[:160]}
 
 
 class KairoOrchestrator:
@@ -208,7 +197,7 @@ class KairoOrchestrator:
         in_source = src_map[req.input_mode]
 
         _emit(event_sink, "stage_update", {"stage": "Routing...", "trace_id": trace_id})
-        _emit(event_sink, "node_state", {"id": "guard", "label": "Prompt Guard 22M", "status": "running"})
+        _emit(event_sink, "node_state", {"id": "guard", "label": "Prompt Guard 22M", "status": "running", "latency_ms": 0.0, "detail": "Scanning input"})
 
         # Stage 0: Parallel Local CPU (Prompt Guard || ONNX Embedding Gates || Local Prefetch)
         stage0_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
@@ -259,7 +248,7 @@ class KairoOrchestrator:
             dag.append(DagNodeState(id="clef", label="Clef-Omni", status="skipped", latency_ms=0.0, detail="0 ms — ONNX simple gate"))
             _emit(event_sink, "node_state", {"id": "clef", "label": "Clef-Omni", "status": "skipped", "latency_ms": 0.0})
         else:
-            _emit(event_sink, "node_state", {"id": "clef", "label": "Clef-Omni", "status": "running"})
+            _emit(event_sink, "node_state", {"id": "clef", "label": "Clef-Omni", "status": "running", "latency_ms": 0.0, "detail": "7-signal routing"})
             ctrl_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
             f_cf = ctrl_pool.submit(
                 self._hub.call_clef,
@@ -367,7 +356,7 @@ class KairoOrchestrator:
         img_raw_kb = 0
         img_sent_kb = 0
 
-        _emit(event_sink, "node_state", {"id": "exec", "label": budget.plan.value, "status": "running"})
+        _emit(event_sink, "node_state", {"id": "exec", "label": budget.plan.value, "status": "running", "latency_ms": 0.0, "detail": budget.band})
 
         if budget.plan in (ExecutionPlan.P_VISION_SMALL, ExecutionPlan.P_VISION_LARGE):
             _emit(event_sink, "stage_update", {"stage": "Looking...", "trace_id": trace_id})
@@ -481,12 +470,15 @@ class KairoOrchestrator:
                 )
 
             wait_cap = max(0.75, min(1.35, (self._settings.sla_ms - (time.perf_counter() - t0) * 1000.0 - 250.0) / 1000.0))
-            done_a, _ = concurrent.futures.wait([fa], timeout=wait_cap)
-            raw_b, tel_b = fb.result()
-            calls.append(tel_b)
-            audit_b = _safe_parse_json(raw_b)
+            done_set, _ = concurrent.futures.wait([fa, fb], timeout=wait_cap, return_when=concurrent.futures.ALL_COMPLETED)
+            if fb in done_set:
+                raw_b, tel_b = fb.result()
+                calls.append(tel_b)
+                audit_b = safe_parse_json(raw_b)
+            else:
+                audit_b = {}
 
-            if fa in done_a:
+            if fa in done_set:
                 ans, primary_tel = fa.result()
                 calls.append(primary_tel)
                 par_pool.shutdown(wait=False)

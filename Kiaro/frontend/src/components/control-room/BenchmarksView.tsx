@@ -6,6 +6,7 @@ export function BenchmarksView() {
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [liveRun, setLiveRun] = useState<Awaited<ReturnType<typeof runMiniBenchmark>> | null>(null);
   const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     void fetchBenchmarksReport().then(setReport).catch(() => undefined);
@@ -13,9 +14,12 @@ export function BenchmarksView() {
 
   const handleRunLive = async () => {
     setRunning(true);
+    setError(null);
     try {
       const res = await runMiniBenchmark();
       setLiveRun(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Live benchmark run failed");
     } finally {
       setRunning(false);
     }
@@ -45,6 +49,12 @@ export function BenchmarksView() {
           {running ? "Running 5 Lanes..." : "Run Live 5-Lane Suite"}
         </button>
       </div>
+
+      {error && (
+        <div className="rounded-[12px] border border-[#ff5555] bg-[#2e1214] px-4 py-3 text-[13px] text-[#ff5555]">
+          {error}
+        </div>
+      )}
 
       {/* Live 5-Lane Results */}
       {liveRun && (

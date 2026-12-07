@@ -200,7 +200,7 @@ export function KairoChatDock({
 
   const handleSendText = () => {
     const clean = text.trim();
-    if (!clean || isRunning) return;
+    if (!clean || isRunning || attachments.some((a) => !a.mediaId)) return;
     const attached = attachments.find((a) => a.mediaId);
     onSubmit({
       query: clean,
@@ -208,6 +208,7 @@ export function KairoChatDock({
       media_id: attached?.mediaId ?? null,
       has_captured_frame: Boolean(attached?.mediaId),
     });
+    attachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
     setText("");
     setAttachments([]);
     setExpanded(false);
@@ -228,10 +229,14 @@ export function KairoChatDock({
   const hasText = text.trim().length > 0 || attachments.length > 0;
   const policyLabel = policyMode === "auto" ? "Auto" : policyMode === "eco" ? "Eco" : "High Assurance";
 
+  const barWidthClass = expanded
+    ? "w-[min(500px,calc(100vw-32px))]"
+    : "w-[min(340px,calc(100vw-32px))]";
+
   return (
     <div className="relative flex w-full flex-col items-center pt-4">
-      <div className="relative flex w-full flex-col items-center">
-        {/* Kairo WebGL Orb anchored cleanly */}
+      <div className={`relative flex flex-col items-center ${isRunning || listeningMode !== "none" || mobileOrbFirst ? "w-full" : barWidthClass}`}>
+        {/* Kairo WebGL Orb anchored cleanly to the chat bar width */}
         <KairoOrb
           mode={orbMode}
           typingGaze={expanded && text.length > 0}
@@ -280,7 +285,7 @@ export function KairoChatDock({
             </button>
           </div>
         ) : mobileOrbFirst ? (
-          <div className="h-[190px]" />
+          <div className="h-[156px]" />
         ) : (
           /* State 3: Morphing Chat Bar (Collapsed 340x52 <-> Expanded 500x112-198) */
           <div className="relative flex w-full flex-col items-center">
@@ -297,7 +302,10 @@ export function KairoChatDock({
                     />
                     <button
                       type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                      onClick={() => {
+                        URL.revokeObjectURL(att.previewUrl);
+                        setAttachments((prev) => prev.filter((x) => x.id !== att.id));
+                      }}
                       className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-opacity group-hover:opacity-100"
                     >
                       <X size={10} />

@@ -41,7 +41,7 @@ export function ExecutionDag({ nodes, isStreaming, plan, wallMs }: ExecutionDagP
   return (
     <section
       aria-label="Live Execution DAG"
-      className="relative overflow-hidden rounded-[16px] border border-[#262932] bg-[#000000] px-4 py-3"
+      className="relative shrink-0 overflow-hidden rounded-[16px] border border-[#262932] bg-[#000000] px-4 py-3"
     >
       {/* Restrained top spotlight ONLY while actively streaming */}
       {isStreaming && (
@@ -54,16 +54,16 @@ export function ExecutionDag({ nodes, isStreaming, plan, wallMs }: ExecutionDagP
         />
       )}
 
-      <div className="relative flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h2 className="text-[13px] font-semibold text-[#f5f6f8]">Execution DAG</h2>
+      <div className="relative flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="whitespace-nowrap text-[13px] font-semibold text-[#f5f6f8]">Execution DAG</h2>
           {plan && (
-            <span className="font-mono-tabular rounded-full border border-[#262932] bg-[#21242b] px-2.5 py-0.5 text-[11px] font-medium text-[#f5f6f8]">
+            <span className="font-mono-tabular whitespace-nowrap rounded-full border border-[#262932] bg-[#21242b] px-2.5 py-0.5 text-[11px] font-medium text-[#f5f6f8]">
               {plan}
             </span>
           )}
           {typeof wallMs === "number" && wallMs > 0 && (
-            <span className="font-mono-tabular text-[11.5px] text-[#33d17a]">
+            <span className="font-mono-tabular whitespace-nowrap text-[11.5px] text-[#33d17a]">
               {wallMs.toFixed(1)} ms
             </span>
           )}
@@ -91,7 +91,7 @@ export function ExecutionDag({ nodes, isStreaming, plan, wallMs }: ExecutionDagP
                       ? "0 ms"
                       : node.status === "blocked"
                       ? "X — STOP"
-                      : `${node.latency_ms.toFixed(0)} ms`}
+                      : `${(node.latency_ms ?? 0).toFixed(0)} ms`}
                   </span>
                 </div>
                 <div className="mt-0.5 truncate text-[11px] opacity-80">{node.detail || node.status}</div>

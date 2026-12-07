@@ -53,6 +53,23 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Subtle dark scrollbars matching obsidian surfaces */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #262932 transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: #262932;
+  border-radius: 9999px;
+}
+
 /* Kairo Orb + Morphing Chat Dock physics */
 .kairo-dock-bar {
   background: #16181d;

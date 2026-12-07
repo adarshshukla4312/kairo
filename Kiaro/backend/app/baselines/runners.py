@@ -6,7 +6,8 @@ import time
 from typing import Any, Literal
 
 from app.contracts import BaselineResult, CallTelemetry
-from app.engine.orchestrator import SYSTEM_CONCISE, GuardSeam, ProviderSeam, _safe_parse_json
+from app.engine.orchestrator import SYSTEM_CONCISE, GuardSeam, ProviderSeam
+from app.providers.hub import safe_parse_json
 from app.tools.local_tools import speculative_local_prefetch
 
 BaselineName = Literal["FIXED_SMALL", "FIXED_LARGE_SERIAL", "OLD_SERIAL_KAIRO"]
@@ -177,7 +178,7 @@ class BaselineRunner:
             max_completion_tokens=110,
         )
         calls.append(t_ver)
-        verdict = str(_safe_parse_json(v_txt).get("verdict", "PASS")).upper()
+        verdict = str(safe_parse_json(v_txt).get("verdict", "PASS")).upper()
         wall = round((time.perf_counter() - t0) * 1000.0, 1)
         return BaselineResult(
             arch="FIXED_LARGE_SERIAL",

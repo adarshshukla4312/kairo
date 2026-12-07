@@ -80,10 +80,22 @@ export function CompareView({ policyMode }: CompareViewProps) {
         <div className="flex flex-col gap-4 rounded-[16px] border border-[#262932] bg-[#000000] p-4">
           {/* Top Delta Strip */}
           <div className="flex flex-wrap items-center gap-3 border-b border-[#1c1e24] pb-3">
-            <span className="font-mono-tabular rounded-full bg-[#10281c] px-3 py-1 text-[12px] font-medium text-[#33d17a]">
+            <span
+              className={`font-mono-tabular rounded-full px-3 py-1 text-[12px] font-medium ${
+                result.latency_delta_ms >= 0
+                  ? "bg-[#10281c] text-[#33d17a]"
+                  : "bg-[#2b1f0d] text-[#f5a524]"
+              }`}
+            >
               Latency Delta: {result.latency_delta_ms >= 0 ? `-${result.latency_delta_ms.toFixed(0)} ms` : `+${Math.abs(result.latency_delta_ms).toFixed(0)} ms`} ({result.latency_saved_pct.toFixed(1)}%)
             </span>
-            <span className="font-mono-tabular rounded-full bg-[#10281c] px-3 py-1 text-[12px] font-medium text-[#33d17a]">
+            <span
+              className={`font-mono-tabular rounded-full px-3 py-1 text-[12px] font-medium ${
+                result.cost_saved_pct >= 0
+                  ? "bg-[#10281c] text-[#33d17a]"
+                  : "bg-[#2b1f0d] text-[#f5a524]"
+              }`}
+            >
               Cost Saved: {result.cost_saved_pct.toFixed(1)}%
             </span>
             <span className="font-mono-tabular rounded-full bg-[#21242b] px-3 py-1 text-[12px] text-[#a6aab4]">
@@ -101,7 +113,9 @@ export function CompareView({ policyMode }: CompareViewProps) {
                 </span>
               </div>
               <div className="font-mono-tabular mt-2 flex flex-wrap gap-4 text-[12px] text-[#828794]">
-                <span className="text-[#33d17a]">{result.kairo.wall_ms.toFixed(1)} ms</span>
+                <span className={result.kairo.under_sla ? "text-[#33d17a]" : "text-[#f5a524]"}>
+                  {result.kairo.wall_ms.toFixed(1)} ms
+                </span>
                 <span>{result.kairo.total_tokens} tok</span>
                 <span>${result.kairo.cost.total_equiv_usd.toFixed(6)}</span>
                 <span>C={result.kairo.confidence.calibrated.toFixed(2)}</span>

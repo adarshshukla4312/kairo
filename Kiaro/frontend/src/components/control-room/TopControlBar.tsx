@@ -100,6 +100,7 @@ export function TopControlBar({
             <button
               key={tab.id}
               type="button"
+              aria-label={tab.label}
               onClick={() => onTabChange(tab.id)}
               className={`inline-flex h-[28px] items-center gap-1.5 rounded-[6px] px-3 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff] ${
                 active
@@ -132,6 +133,7 @@ export function TopControlBar({
 
         <button
           type="button"
+          aria-label="Trace history"
           onClick={onOpenTraces}
           className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#262932] bg-[#21242b] px-3 text-[13px] font-medium text-[#f5f6f8] transition-colors hover:border-[#363b47] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff]"
         >

@@ -66,7 +66,7 @@ interface ConversationStreamProps {
 export function ConversationStream({ turns, onSelectPreset, onSelectTrace }: ConversationStreamProps) {
   if (turns.length === 0) {
     return (
-      <div className="flex flex-1 flex-col justify-center px-2 py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-4">
         <div className="mx-auto w-full max-w-[680px]">
           <h1 className="text-[20px] font-medium tracking-[-0.02em] text-[#f5f6f8]">
             KAIRO Adaptive Inference Control Room
@@ -128,24 +128,24 @@ export function ConversationStream({ turns, onSelectPreset, onSelectTrace }: Con
                   className="cursor-pointer rounded-[12px] border border-[#262932] bg-[#181a1f] px-4 py-3.5 transition-colors hover:border-[#363b47]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1c1e24] pb-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-tabular rounded-full border border-[#262932] bg-[#21242b] px-2.5 py-0.5 text-[11px] font-medium text-[#638cff]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-tabular whitespace-nowrap rounded-full border border-[#262932] bg-[#21242b] px-2.5 py-0.5 text-[11px] font-medium text-[#638cff]">
                         {tr.plan}
                       </span>
                       {tr.verified && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#10281c] px-2.5 py-0.5 text-[11px] font-medium text-[#33d17a]">
+                        <span className="inline-flex whitespace-nowrap items-center gap-1 rounded-full bg-[#10281c] px-2.5 py-0.5 text-[11px] font-medium text-[#33d17a]">
                           <ShieldCheck size={13} weight="duotone" />
                           {tr.cross_family_agree ? "Cross-Family Verified" : "Adjudicated"}
                         </span>
                       )}
                       {tr.signals.skipped_clef && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#141518] px-2.5 py-0.5 text-[11px] text-[#828794]">
+                        <span className="inline-flex whitespace-nowrap items-center gap-1 rounded-full bg-[#141518] px-2.5 py-0.5 text-[11px] text-[#828794]">
                           <Lightning size={12} weight="duotone" className="text-[#33d17a]" />
                           Clef skipped
                         </span>
                       )}
                       {tr.hedged && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#2b1f0d] px-2.5 py-0.5 text-[11px] text-[#f5a524]">
+                        <span className="inline-flex whitespace-nowrap items-center gap-1 rounded-full bg-[#2b1f0d] px-2.5 py-0.5 text-[11px] text-[#f5a524]">
                           <Warning size={12} />
                           Tail-Hedged
                         </span>

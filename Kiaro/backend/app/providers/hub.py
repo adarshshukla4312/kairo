@@ -121,6 +121,7 @@ class ProviderHub:
         self._settings = settings or get_settings()
         self._tls = threading.local()
         self.ledger = EWMALatencyLedger()
+        self._cache_lock = threading.Lock()
         self._tavily_cache: dict[str, tuple[list[dict[str, str]], float]] = {}
 
     def _session(self) -> requests.Session:
@@ -236,10 +237,12 @@ class ProviderHub:
     def call_prompt_guard(self, text: str, timeout: float = 5.0) -> tuple[float, CallTelemetry]:
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self._settings.groq_api_key}", "Content-Type": "application/json"}
-        payload = {
-            "model": "meta-llama/llama-prompt-guard-2-22m",
-            "messages": [{"role": "user", "content": text[:1500]}],
-        }
+        payload = sanitize_groq_payload(
+            {
+                "model": "meta-llama/llama-prompt-guard-2-22m",
+                "messages": [{"role": "user", "content": text[:1500]}],
+            }
+        )
         t0 = time.perf_counter()
         try:
             resp = self._session().post(url, headers=headers, json=payload, timeout=timeout)
@@ -458,17 +461,18 @@ class ProviderHub:
     ) -> tuple[list[dict[str, str]], CallTelemetry]:
         cache_key = f"{depth}:{query.strip().lower()}"
         now = time.monotonic()
-        if use_cache and cache_key in self._tavily_cache:
-            res, exp = self._tavily_cache[cache_key]
-            if exp > now:
-                return res, CallTelemetry(
-                    provider="tavily",
-                    model=f"tavily-{depth}-cache",
-                    role="web_search",
-                    wall_ms=0.5,
-                    equiv_usd=0.0,
-                    ok=True,
-                )
+        if use_cache:
+            with self._cache_lock:
+                entry = self._tavily_cache.get(cache_key)
+                if entry is not None and entry[1] > now:
+                    return entry[0], CallTelemetry(
+                        provider="tavily",
+                        model=f"tavily-{depth}-cache",
+                        role="web_search",
+                        wall_ms=0.5,
+                        equiv_usd=0.0,
+                        ok=True,
+                    )
 
         url = "https://api.tavily.com/search"
         payload = {
@@ -500,7 +504,11 @@ class ProviderHub:
                 }
                 for item in (resp.json().get("results") or [])[:max_results]
             ]
-            self._tavily_cache[cache_key] = (results, now + 90.0)
+            with self._cache_lock:
+                expired = [k for k, (_, exp) in self._tavily_cache.items() if exp <= now]
+                for k in expired:
+                    del self._tavily_cache[k]
+                self._tavily_cache[cache_key] = (results, now + 90.0)
             return results, CallTelemetry(
                 provider="tavily",
                 model=f"tavily-{depth}",

@@ -94,6 +94,9 @@ class LocalGateBundle:
         self._web_thresh = web_threshold
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
+    def is_loaded(self) -> bool:
+        return self._simple.is_available() and self._web.is_available()
+
     def warmup(self) -> bool:
         s_ok = self._simple.is_available()
         w_ok = self._web.is_available()

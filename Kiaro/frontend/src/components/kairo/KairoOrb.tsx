@@ -434,7 +434,7 @@ export function KairoOrb({
     actorOpacity = 0;
   } else if (mode === "orb-floating") {
     clipPeek = false;
-    containerStyle = { width: 184, height: 184, left: "50%", bottom: "16px", transform: "translateX(-50%)" };
+    containerStyle = { width: 148, height: 148, left: "50%", bottom: "8px", transform: "translateX(-50%)" };
     actorTransform = "translateY(0px)";
   } else if (mode === "listening-voice") {
     clipPeek = false;

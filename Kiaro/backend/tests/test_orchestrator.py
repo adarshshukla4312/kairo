@@ -61,6 +61,9 @@ class FakeGateBundle:
     def __init__(self, scores: EmbeddingGateScores) -> None:
         self._scores = scores
 
+    def is_loaded(self) -> bool:
+        return self._scores.gates_loaded
+
     def evaluate(self, query: str, stt: Any = None) -> EmbeddingGateScores:
         return self._scores
 
