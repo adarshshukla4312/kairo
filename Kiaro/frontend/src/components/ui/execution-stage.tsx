@@ -1,6 +1,6 @@
 import * as React from "react";
 import * as CollapsiblePrimitive from "@radix-ui/react-collapsible";
-import { CaretDown, Check, Clock, ShieldSlash, Sparkle, Warning, X } from "@phosphor-icons/react";
+import { CaretDown } from "@phosphor-icons/react";
 import { cn } from "../../lib/utils";
 
 export type StageOutcome =
@@ -16,7 +16,6 @@ interface ExecutionStageContextValue {
   verdict: string;
   outcome: StageOutcome;
   durationMs?: number;
-  parallel?: boolean;
   isOpen: boolean;
 }
 
@@ -35,7 +34,6 @@ interface ExecutionStageProps {
   verdict: string;
   outcome: StageOutcome;
   durationMs?: number;
-  parallel?: boolean;
   defaultOpen?: boolean;
   children?: React.ReactNode;
   className?: string;
@@ -46,7 +44,6 @@ export function ExecutionStage({
   verdict,
   outcome,
   durationMs,
-  parallel = false,
   defaultOpen = false,
   children,
   className,
@@ -54,8 +51,8 @@ export function ExecutionStage({
   const [isOpen, setIsOpen] = React.useState(defaultOpen);
 
   const value = React.useMemo(
-    () => ({ title, verdict, outcome, durationMs, parallel, isOpen }),
-    [title, verdict, outcome, durationMs, parallel, isOpen]
+    () => ({ title, verdict, outcome, durationMs, isOpen }),
+    [title, verdict, outcome, durationMs, isOpen]
   );
 
   return (
@@ -64,15 +61,7 @@ export function ExecutionStage({
         data-slot="execution-stage"
         open={isOpen}
         onOpenChange={setIsOpen}
-        className={cn(
-          "overflow-hidden rounded-[10px] border bg-[#181a1f] text-[#f5f6f8] transition-colors",
-          outcome === "blocked"
-            ? "border-[#ff5555]/60 bg-[#2e1214]/40"
-            : outcome === "skipped"
-            ? "border-dashed border-[#262932] bg-[#141518]/70"
-            : "border-[#262932]",
-          className
-        )}
+        className={cn("text-[#f5f6f8]", className)}
       >
         {children}
       </CollapsiblePrimitive.Root>
@@ -81,90 +70,63 @@ export function ExecutionStage({
 }
 
 export function ExecutionStageHeader({
-  icon,
   hasDetails = true,
   className,
 }: {
-  icon?: React.ReactNode;
   hasDetails?: boolean;
   className?: string;
 }) {
-  const { title, verdict, outcome, durationMs, parallel, isOpen } = useExecutionStageContext();
+  const { title, verdict, outcome, durationMs, isOpen } = useExecutionStageContext();
 
-  const badgeStyle: Record<StageOutcome, { pill: string; icon: React.ReactNode }> = {
-    passed: {
-      pill: "bg-[#10281c] text-[#33d17a]",
-      icon: <Check size={12} weight="bold" />,
-    },
-    blocked: {
-      pill: "bg-[#2e1214] text-[#ff5555]",
-      icon: <ShieldSlash size={12} weight="bold" />,
-    },
-    warning: {
-      pill: "bg-[#2b1f0d] text-[#f5a524]",
-      icon: <Warning size={12} weight="bold" />,
-    },
-    skipped: {
-      pill: "bg-[#141518] text-[#828794]",
-      icon: <Clock size={12} />,
-    },
-    running: {
-      pill: "bg-[#0e2230] text-[#38bdf8]",
-      icon: <Sparkle size={12} weight="fill" />,
-    },
-    info: {
-      pill: "bg-[#0e2230] text-[#38bdf8]",
-      icon: <Check size={12} weight="bold" />,
-    },
+  const dotColor: Record<StageOutcome, string> = {
+    passed: "bg-[#33d17a]",
+    blocked: "bg-[#ff5555]",
+    warning: "bg-[#f5a524]",
+    skipped: "border border-[#525661] bg-transparent",
+    running: "bg-[#38bdf8] animate-pulse",
+    info: "bg-[#38bdf8]",
   };
 
-  const cfg = badgeStyle[outcome];
+  const verdictColor: Record<StageOutcome, string> = {
+    passed: "text-[#33d17a]",
+    blocked: "text-[#ff5555]",
+    warning: "text-[#f5a524]",
+    skipped: "text-[#828794]",
+    running: "text-[#38bdf8]",
+    info: "text-[#38bdf8]",
+  };
 
   return (
     <CollapsiblePrimitive.Trigger
       disabled={!hasDetails}
       className={cn(
-        "flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#638cff]",
-        hasDetails ? "cursor-pointer hover:bg-[#21242b]/60" : "cursor-default",
+        "group flex w-full items-start gap-3 rounded-[6px] px-2 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#638cff]",
+        hasDetails ? "cursor-pointer hover:bg-white/[0.035]" : "cursor-default",
         className
       )}
     >
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border border-[#262932] bg-[#141518] text-[#a6aab4]">
-        {icon ?? <X size={13} />}
-      </div>
+      <span
+        aria-hidden="true"
+        className={cn("mt-[6px] h-[7px] w-[7px] shrink-0 rounded-full", dotColor[outcome])}
+      />
 
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-baseline justify-between gap-3">
           <span className="text-[13px] font-medium leading-snug text-[#f5f6f8]">{title}</span>
-          {parallel && (
-            <span className="rounded-full border border-[#262932] bg-[#141518] px-1.5 py-0.5 text-[10px] font-medium text-[#638cff]">
-              Parallel
-            </span>
-          )}
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
-              cfg.pill
-            )}
-          >
-            {cfg.icon}
-            {verdict}
-          </span>
           {typeof durationMs === "number" && (
-            <span className="font-mono-tabular text-[11px] text-[#828794]">
+            <span className="font-mono-tabular shrink-0 text-[11px] text-[#828794]">
               {durationMs === 0 ? "0 ms" : `${durationMs.toFixed(0)} ms`}
             </span>
           )}
         </div>
+        <div className={cn("mt-0.5 text-[12px]", verdictColor[outcome])}>{verdict}</div>
       </div>
 
       {hasDetails && (
         <CaretDown
-          size={14}
+          size={12}
           className={cn(
-            "mt-1 shrink-0 text-[#828794] transition-transform duration-200",
+            "mt-[5px] shrink-0 text-[#5a5e68] transition-transform duration-200 group-hover:text-[#a6aab4]",
             isOpen && "rotate-180"
           )}
         />
@@ -183,11 +145,11 @@ export function ExecutionStageContent({
   return (
     <CollapsiblePrimitive.Content
       className={cn(
-        "overflow-hidden border-t border-[#1c1e24] bg-[#141518]/60 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down",
+        "overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down",
         className
       )}
     >
-      <div className="space-y-2.5 px-3 py-2.5 text-[12.5px] leading-relaxed text-[#a6aab4]">
+      <div className="ml-[19px] space-y-2 pb-2.5 pr-2 pt-1 text-[12.5px] leading-relaxed text-[#a6aab4]">
         {children}
       </div>
     </CollapsiblePrimitive.Content>
@@ -204,7 +166,7 @@ export function ExecutionStageMetricRow({
   highlight?: "good" | "warn" | "bad";
 }) {
   return (
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-center justify-between gap-3 py-0.5">
       <span className="text-[#828794]">{label}</span>
       <span
         className={cn(
@@ -232,11 +194,11 @@ export function ParallelStageGroup({
   children: React.ReactNode;
 }) {
   return (
-    <div className="relative ml-3 space-y-2 border-l-2 border-[#262932] pl-3.5">
+    <div className="ml-[11px] border-l border-[#252832] pl-3.5 pb-1.5 pt-0.5">
       {label && (
-        <div className="text-[11px] font-medium text-[#638cff]">{label}</div>
+        <div className="mb-1 px-2 text-[11px] font-medium text-[#638cff]">{label}</div>
       )}
-      {children}
+      <div className="space-y-0.5">{children}</div>
     </div>
   );
 }

@@ -2,7 +2,11 @@ import { Component, type ReactNode, useEffect, useRef, useState } from "react";
 import { fetchHealth, streamInfer } from "./api/client";
 import { BenchmarksView } from "./components/control-room/BenchmarksView";
 import { CompareView } from "./components/control-room/CompareView";
-import { ConversationStream, type ChatTurn } from "./components/control-room/ConversationStream";
+import {
+  ConversationStream,
+  PROMPT_SUGGESTIONS,
+  type ChatTurn,
+} from "./components/control-room/ConversationStream";
 import { ExecutionDagSidebar } from "./components/control-room/ExecutionDagSidebar";
 import { TopControlBar, type ControlRoomTab } from "./components/control-room/TopControlBar";
 import { TraceDrawer } from "./components/control-room/TraceDrawer";
@@ -116,6 +120,8 @@ export default function App() {
     setDagTrace((cur) => (cur?.trace_id === tr.trace_id ? null : tr));
   };
 
+  const isEmpty = turns.length === 0;
+
   return (
     <ErrorBoundary>
       <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0f0f0f] text-[#f5f6f8]">
@@ -130,28 +136,59 @@ export default function App() {
 
         {activeTab === "chat" && (
           <main className="flex min-h-0 flex-1 overflow-hidden">
-            {/* Centered Calm Chat Column */}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-4">
-              <ConversationStream
-                turns={turns}
-                selectedTraceId={dagTrace?.trace_id ?? null}
-                onSelectPreset={(q) => void handleSubmit({ query: q, input_mode: "text" })}
-                onInspectDag={handleInspectDag}
-              />
+            {isEmpty ? (
+              /* Centered Composer-First Welcome (Zero Bento Card Grid) */
+              <div className="flex flex-1 flex-col items-center justify-center px-4 pb-10">
+                <h1 className="mb-10 text-center text-[26px] font-medium tracking-[-0.03em] text-[#f5f6f8] sm:text-[28px]">
+                  What can Kairo figure out?
+                </h1>
 
-              <div className="shrink-0 pt-2">
-                <KairoChatDock
-                  policyMode={policyMode}
-                  onCyclePolicy={cyclePolicy}
-                  isRunning={isRunning}
-                  stageText={stageText}
-                  onAbort={handleAbort}
-                  onSubmit={(p) => void handleSubmit(p)}
-                />
+                <div className="w-full max-w-[540px]">
+                  <KairoChatDock
+                    policyMode={policyMode}
+                    onCyclePolicy={cyclePolicy}
+                    isRunning={isRunning}
+                    stageText={stageText}
+                    onAbort={handleAbort}
+                    onSubmit={(p) => void handleSubmit(p)}
+                  />
+                </div>
+
+                <div className="mt-6 flex max-w-[580px] flex-wrap items-center justify-center gap-2">
+                  {PROMPT_SUGGESTIONS.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => void handleSubmit({ query: item.query, input_mode: "text" })}
+                      className="rounded-full border border-[#22252e] bg-[#141518] px-3 py-1.5 text-[12.5px] text-[#a6aab4] transition-colors hover:border-[#363b47] hover:text-[#f5f6f8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff]"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              /* Active Editorial Conversation Stream + Docked Composer */
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-4">
+                <ConversationStream
+                  turns={turns}
+                  selectedTraceId={dagTrace?.trace_id ?? null}
+                  onInspectDag={handleInspectDag}
+                />
 
-            {/* On-Demand Per-Query Execution DAG Right Sidebar */}
+                <div className="shrink-0 pt-2">
+                  <KairoChatDock
+                    policyMode={policyMode}
+                    onCyclePolicy={cyclePolicy}
+                    isRunning={isRunning}
+                    stageText={stageText}
+                    onAbort={handleAbort}
+                    onSubmit={(p) => void handleSubmit(p)}
+                  />
+                </div>
+              </div>
+            )}
+
             <ExecutionDagSidebar trace={dagTrace} onClose={() => setDagTrace(null)} />
           </main>
         )}

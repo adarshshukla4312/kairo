@@ -36,29 +36,29 @@ export function CompareView({ policyMode }: CompareViewProps) {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1160px] flex-1 flex-col gap-4 p-4 lg:p-6">
+    <div className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col gap-6 px-4 py-8 lg:px-6">
       <div>
         <h1 className="text-[22px] font-medium tracking-[-0.02em] text-[#f5f6f8]">
-          KAIRO Adaptive vs. Fixed Pipelines
+          Adaptive vs. Fixed Pipelines
         </h1>
         <p className="mt-1 text-[13.5px] text-[#828794]">
-          Compare KAIRO's dynamic routing side by side against fixed-size or legacy serial pipelines on speed, tokens, and cloud cost.
+          Run a live head-to-head comparison on response time, tokens, and cloud cost.
         </p>
       </div>
 
       {/* Controls */}
-      <div className="flex flex-col gap-2.5 rounded-[12px] border border-[#262932] bg-[#181a1f] p-3.5 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Enter a prompt to compare..."
-          className="h-[36px] flex-1 rounded-[8px] border border-[#262932] bg-[#141518] px-3 text-[13.5px] text-[#f5f6f8] placeholder-[#828794] focus:border-[#638cff] focus:outline-none"
+          className="h-[38px] flex-1 rounded-[8px] border border-[#242730] bg-[#141518] px-3.5 text-[13.5px] text-[#f5f6f8] placeholder-[#828794] focus:border-[#638cff] focus:outline-none"
         />
         <select
           value={baseline}
           onChange={(e) => setBaseline(e.target.value as typeof baseline)}
-          className="h-[36px] rounded-[8px] border border-[#262932] bg-[#141518] px-3 text-[13px] text-[#f5f6f8] focus:border-[#638cff] focus:outline-none"
+          className="h-[38px] rounded-[8px] border border-[#242730] bg-[#141518] px-3 text-[13px] text-[#f5f6f8] focus:border-[#638cff] focus:outline-none"
         >
           <option value="FIXED_LARGE_SERIAL">Always-Large + Serial Check</option>
           <option value="OLD_SERIAL_KAIRO">Legacy Serial Pipeline</option>
@@ -68,7 +68,7 @@ export function CompareView({ policyMode }: CompareViewProps) {
           type="button"
           onClick={() => void handleRun()}
           disabled={loading}
-          className="inline-flex h-[36px] items-center justify-center gap-2 rounded-[8px] bg-[#0007cd] px-4 text-[13px] font-medium text-[#f5f6f8] transition-colors hover:bg-[#1422e8] disabled:opacity-50"
+          className="inline-flex h-[38px] items-center justify-center gap-2 rounded-[8px] bg-[#0007cd] px-4 text-[13px] font-medium text-[#f5f6f8] transition-colors hover:bg-[#1422e8] disabled:opacity-50"
         >
           <Play size={14} weight="fill" />
           {loading ? "Comparing..." : "Run Compare"}
@@ -76,47 +76,35 @@ export function CompareView({ policyMode }: CompareViewProps) {
       </div>
 
       {error && (
-        <div className="rounded-[12px] border border-[#ff5555] bg-[#2e1214] px-4 py-3 text-[13px] text-[#ff5555]">
+        <div className="rounded-[8px] border border-[#ff5555]/50 bg-[#2e1214] px-4 py-3 text-[13px] text-[#ff5555]">
           {error}
         </div>
       )}
 
       {result && (
-        <div className="flex flex-col gap-4 rounded-[16px] border border-[#262932] bg-[#000000] p-4">
-          <div className="flex flex-wrap items-center gap-3 border-b border-[#1c1e24] pb-3">
-            <span
-              className={`font-mono-tabular rounded-full px-3 py-1 text-[12px] font-medium ${
-                result.latency_delta_ms >= 0
-                  ? "bg-[#10281c] text-[#33d17a]"
-                  : "bg-[#2b1f0d] text-[#f5a524]"
-              }`}
-            >
-              Speed difference: {result.latency_delta_ms >= 0 ? `${result.latency_delta_ms.toFixed(0)} ms faster` : `${Math.abs(result.latency_delta_ms).toFixed(0)} ms slower`} ({result.latency_saved_pct.toFixed(1)}%)
+        <div className="border-t border-[#1f222a] pt-5">
+          {/* Clean typographic delta strip */}
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pb-5 text-[13px]">
+            <span className={result.latency_delta_ms >= 0 ? "font-mono-tabular text-[#33d17a]" : "font-mono-tabular text-[#f5a524]"}>
+              {result.latency_delta_ms >= 0
+                ? `${result.latency_delta_ms.toFixed(0)} ms faster (${result.latency_saved_pct.toFixed(1)}%)`
+                : `${Math.abs(result.latency_delta_ms).toFixed(0)} ms slower`}
             </span>
-            <span
-              className={`font-mono-tabular rounded-full px-3 py-1 text-[12px] font-medium ${
-                result.cost_saved_pct >= 0
-                  ? "bg-[#10281c] text-[#33d17a]"
-                  : "bg-[#2b1f0d] text-[#f5a524]"
-              }`}
-            >
+            <span className={result.cost_saved_pct >= 0 ? "font-mono-tabular text-[#33d17a]" : "font-mono-tabular text-[#f5a524]"}>
               Cloud cost saved: {result.cost_saved_pct.toFixed(1)}%
             </span>
-            <span className="font-mono-tabular rounded-full bg-[#21242b] px-3 py-1 text-[12px] text-[#a6aab4]">
-              Tokens saved: {result.tokens_delta}
+            <span className="font-mono-tabular text-[#828794]">
+              Token delta: {result.tokens_delta}
             </span>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            {/* Left: KAIRO Adaptive */}
-            <div className="rounded-[12px] border border-[#638cff]/50 bg-[#181a1f] p-5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[16px] font-medium text-[#f5f6f8]">KAIRO Adaptive</h2>
-                <span className="rounded-full bg-[#10281c] px-2.5 py-0.5 text-[11.5px] font-medium text-[#33d17a]">
-                  {getPlanLabel(result.kairo.plan)}
-                </span>
+          <div className="grid gap-8 border-t border-[#1f222a] pt-5 lg:grid-cols-2 lg:gap-10">
+            <div>
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-[15px] font-medium text-[#f5f6f8]">KAIRO Adaptive</h2>
+                <span className="text-[12px] text-[#638cff]">{getPlanLabel(result.kairo.plan)}</span>
               </div>
-              <div className="font-mono-tabular mt-2 flex flex-wrap gap-4 text-[12px] text-[#828794]">
+              <div className="font-mono-tabular mt-1.5 flex flex-wrap gap-4 text-[12px] text-[#828794]">
                 <span className={result.kairo.under_sla ? "text-[#33d17a]" : "text-[#f5a524]"}>
                   {(result.kairo.wall_ms / 1000).toFixed(2)}s
                 </span>
@@ -124,22 +112,21 @@ export function CompareView({ policyMode }: CompareViewProps) {
                 <span>${result.kairo.cost.total_equiv_usd.toFixed(5)}</span>
                 <span>{Math.round(result.kairo.confidence.calibrated * 100)}% reliability</span>
               </div>
-              <p className="mt-3 max-w-[68ch] text-[14px] leading-relaxed text-[#f5f6f8]">
+              <p className="mt-3 max-w-[65ch] text-[14.5px] leading-[1.65] text-[#eceef2]">
                 {result.kairo.answer}
               </p>
             </div>
 
-            {/* Right: Selected Fixed Baseline */}
-            <div className="rounded-[12px] border border-[#262932] bg-[#181a1f] p-5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[16px] font-medium text-[#f5f6f8]">
+            <div className="border-t border-[#1f222a] pt-5 lg:border-l lg:border-t-0 lg:pl-10 lg:pt-0">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-[15px] font-medium text-[#f5f6f8]">
                   {BASELINE_LABELS[result.baseline.arch] ?? result.baseline.arch}
                 </h2>
-                <span className="rounded-full bg-[#21242b] px-2.5 py-0.5 text-[11.5px] text-[#a6aab4]">
+                <span className="text-[12px] text-[#828794]">
                   {result.baseline.verified ? "Serial verified" : "Unverified"}
                 </span>
               </div>
-              <div className="font-mono-tabular mt-2 flex flex-wrap gap-4 text-[12px] text-[#828794]">
+              <div className="font-mono-tabular mt-1.5 flex flex-wrap gap-4 text-[12px] text-[#828794]">
                 <span className={result.baseline.under_sla ? "text-[#f5f6f8]" : "text-[#ff5555]"}>
                   {(result.baseline.wall_ms / 1000).toFixed(2)}s
                 </span>
@@ -147,7 +134,7 @@ export function CompareView({ policyMode }: CompareViewProps) {
                 <span>${result.baseline.total_equiv_usd.toFixed(5)}</span>
                 <span>{result.baseline.llm_calls} model calls</span>
               </div>
-              <p className="mt-3 max-w-[68ch] text-[14px] leading-relaxed text-[#a6aab4]">
+              <p className="mt-3 max-w-[65ch] text-[14.5px] leading-[1.65] text-[#a6aab4]">
                 {result.baseline.answer}
               </p>
             </div>

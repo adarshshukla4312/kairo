@@ -166,7 +166,7 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
     id: "stage-1",
     iconKey: "shield",
     title: "Stage 1: Pre-Flight Screening",
-    verdict: directBlocked ? "Blocked at security gate" : "Passed · 3 checks ran in parallel",
+    verdict: directBlocked ? "Blocked at security gate" : `Passed · ${preFlightChildren.length} checks ran in parallel`,
     outcome: directBlocked ? "blocked" : "passed",
     parallel: true,
     durationMs: Math.max(sec.latency_ms, gates.simple_latency_ms, gates.web_latency_ms),

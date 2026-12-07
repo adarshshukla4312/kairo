@@ -231,7 +231,7 @@ export function KairoChatDock({
 
   const barWidthClass = expanded
     ? "w-[min(500px,calc(100vw-32px))]"
-    : "w-[min(340px,calc(100vw-32px))]";
+    : "w-[min(390px,calc(100vw-32px))]";
 
   return (
     <div className="relative flex w-full flex-col items-center pt-4">
@@ -325,7 +325,7 @@ export function KairoChatDock({
               className={`kairo-dock-bar relative flex flex-col justify-between overflow-hidden ${
                 expanded
                   ? "is-expanded min-h-[112px] w-[min(500px,calc(100vw-32px))] rounded-[22px] px-4 py-3"
-                  : "h-[52px] w-[min(340px,calc(100vw-32px))] cursor-text rounded-[26px] px-3.5 py-2"
+                  : "h-[52px] w-[min(390px,calc(100vw-32px))] cursor-text rounded-[26px] px-4 py-2"
               }`}
             >
               {!expanded ? (
