@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-12-07T17:42:03.979Z",
+        "reason": "DESIGN.md specifies Geist/Inter as Primary UI Font"
+      }
+    ]
+  }
+}
