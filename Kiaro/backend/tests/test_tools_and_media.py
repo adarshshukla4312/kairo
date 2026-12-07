@@ -4,12 +4,11 @@ from __future__ import annotations
 import io
 import time
 
-from PIL import Image
-
 from app.media.compress import compress_image_for_vlm, pick_image_profile
 from app.media.store import MediaStore
 from app.providers.hub import EWMALatencyLedger, sanitize_groq_payload
 from app.tools.local_tools import convert_units, safe_eval_expr, search_local_kb, speculative_local_prefetch
+from PIL import Image
 
 
 def _make_test_image(width: int = 1600, height: int = 1200) -> bytes:

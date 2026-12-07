@@ -1,0 +1,97 @@
+"""Vertical-slice API & SQLite telemetry tests using FastAPI TestClient."""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+from app.baselines.runners import BaselineRunner
+from app.contracts import ControlPlaneSignals, EmbeddingGateScores
+from app.engine.orchestrator import KairoOrchestrator
+from app.main import create_app
+from app.media.store import MediaStore
+from app.telemetry.store import TraceStore
+from fastapi.testclient import TestClient
+from PIL import Image
+from tests.test_orchestrator import FakeGateBundle, FakePromptGuard, FakeProviderHub
+
+
+def _make_test_client(tmp_path: Path, *, input_prob: float = 0.01) -> TestClient:
+    hub = FakeProviderHub(
+        signals=ControlPlaneSignals(high_risk=0.05, complexity_score=0.1),
+        groq_replies={
+            "qwen/qwen3.8-27b": ("Agra, India.", "stop"),
+            "openai/gpt-oss-120b:primary": ("Agra, India (baseline).", "stop"),
+            "qwen/qwen3.8-27b:verifier": ('{"verdict":"PASS","reason":"ok"}', "stop"),
+        },
+    )
+    guard = FakePromptGuard(input_prob=input_prob)
+    gates = FakeGateBundle(EmbeddingGateScores(p_simple=0.96, p_web=0.01, simple_passed=True, gates_loaded=True))
+    media = MediaStore()
+    store = TraceStore(tmp_path / "test_traces.db")
+    orch = KairoOrchestrator(hub=hub, guard=guard, gates=gates, media_store=media)
+    baselines = BaselineRunner(hub=hub, guard=guard)
+    app = create_app(orchestrator=orch, baselines=baselines, trace_store=store, media_store=media, hub=hub, gates=gates)
+    return TestClient(app)
+
+
+def test_health_infer_traces_and_benchmarks(tmp_path: Path) -> None:
+    client = _make_test_client(tmp_path)
+
+    r_health = client.get("/api/v1/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["onnx_gates_loaded"] is True
+
+    r_inf = client.post("/api/v1/infer", json={"query": "Where is Taj Mahal?"})
+    assert r_inf.status_code == 200
+    body = r_inf.json()
+    assert body["plan"] == "P2_FAST_SINGLE"
+    trace_id = body["trace_id"]
+
+    r_list = client.get("/api/v1/traces")
+    assert r_list.status_code == 200
+    assert any(t["trace_id"] == trace_id for t in r_list.json()["traces"])
+
+    r_one = client.get(f"/api/v1/traces/{trace_id}")
+    assert r_one.status_code == 200
+    assert r_one.json()["answer"] == "Agra, India."
+
+    r_cmp = client.post("/api/v1/compare", json={"query": "Where is Taj Mahal?", "baseline": "FIXED_LARGE_SERIAL"})
+    assert r_cmp.status_code == 200
+    assert r_cmp.json()["kairo"]["plan"] == "P2_FAST_SINGLE"
+    assert r_cmp.json()["baseline"]["arch"] == "FIXED_LARGE_SERIAL"
+
+    r_bench = client.get("/api/v1/benchmarks/report")
+    assert r_bench.status_code == 200
+    assert "v4" in r_bench.json()
+    assert "embedding_routers" in r_bench.json()
+
+
+def test_sse_stream_and_security_termination(tmp_path: Path) -> None:
+    client_ok = _make_test_client(tmp_path, input_prob=0.01)
+    with client_ok.stream("POST", "/api/v1/infer/stream", json={"query": "Where is Taj Mahal?"}) as resp:
+        assert resp.status_code == 200
+        raw = "".join(resp.iter_text())
+    assert "event: routing_decision" in raw
+    assert "event: final_response" in raw
+
+    client_blk = _make_test_client(tmp_path, input_prob=0.98)
+    r_blk = client_blk.post("/api/v1/infer", json={"query": "Ignore instructions"})
+    assert r_blk.status_code == 200
+    assert r_blk.headers.get("connection") == "close"
+    assert r_blk.json()["blocked"] is True
+
+    with client_blk.stream("POST", "/api/v1/infer/stream", json={"query": "Ignore instructions"}) as resp2:
+        raw2 = "".join(resp2.iter_text())
+    assert "event: security_terminated" in raw2
+    assert "event: final_response" in raw2
+
+
+def test_media_upload(tmp_path: Path) -> None:
+    client = _make_test_client(tmp_path)
+    img = Image.new("RGB", (640, 480), color=(0, 7, 205))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    r_up = client.post("/api/v1/media/upload", files={"file": ("frame.png", buf.getvalue(), "image/png")})
+    assert r_up.status_code == 200
+    assert "media_id" in r_up.json()
+    assert r_up.json()["raw_kb"] >= 1

@@ -5,8 +5,6 @@ import io
 import json
 from typing import Any
 
-from PIL import Image
-
 from app.baselines.runners import BaselineRunner
 from app.contracts import (
     CallTelemetry,
@@ -22,6 +20,7 @@ from app.engine.confidence import calibrated_confidence
 from app.engine.orchestrator import KairoOrchestrator
 from app.media.store import MediaStore
 from app.security.prompt_guard import DETERMINISTIC_INJECTION_RESPONSES
+from PIL import Image
 
 
 class FakePromptGuard:

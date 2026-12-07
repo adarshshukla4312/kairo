@@ -5,7 +5,7 @@ import json
 import time
 from typing import Any, Literal
 
-from app.contracts import BaselineResult, CallTelemetry, ControlPlaneSignals
+from app.contracts import BaselineResult, CallTelemetry
 from app.engine.orchestrator import SYSTEM_CONCISE, GuardSeam, ProviderSeam, _safe_parse_json
 from app.tools.local_tools import speculative_local_prefetch
 
