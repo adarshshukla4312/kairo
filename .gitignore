@@ -37,8 +37,9 @@ trace_data/
 *.sqlite3
 *.log
 
-# OS / IDE
+# OS / IDE / Agent config
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+.impeccable/
