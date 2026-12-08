@@ -14,7 +14,7 @@ setsid nohup "$BACKEND_DIR/.venv/bin/uvicorn" app.main:app --host 127.0.0.1 --po
   </dev/null >/tmp/kairo-api.log 2>&1 &
 
 for _ in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
+  if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null 2>&1; then
     break
   fi
   sleep 1
@@ -26,10 +26,10 @@ setsid nohup node "$DEVCONTAINER_DIR/codespace-proxy.mjs" \
   </dev/null >/tmp/kairo-ui.log 2>&1 &
 
 for _ in $(seq 1 15); do
-  if curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1; then
+  if curl -fsS http://127.0.0.1:5173/api/v1/health >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
 
-echo "[kairo-start] KAIRO is live. UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/health"
+echo "[kairo-start] KAIRO is live. UI: http://127.0.0.1:5173 | API: http://127.0.0.1:8000/api/v1/health"

@@ -47,7 +47,7 @@ On KAIRO's live 34-query suite ([`pipeline_benchmark_live.json`](Kiaro/backend/d
 
 ## System Architecture
 
-KAIRO splits inference between deterministic CPU work inside FastAPI (`Stage 0`, AST math, SQLite WAL storage, claim reconciliation, confidence calibration) and concurrent remote calls (`Cloudflare Clef-Omni`, `Tavily`, `Groq LPU`, and `DeepSeek / OpenRouter`). Every edge request streams trace events to the React Control Room UI over Server-Sent Events (`/api/infer/stream`).
+KAIRO splits inference between deterministic CPU work inside FastAPI (`Stage 0`, AST math, SQLite WAL storage, claim reconciliation, confidence calibration) and concurrent remote calls (`Cloudflare Clef-Omni`, `Tavily`, `Groq LPU`, and `DeepSeek / OpenRouter`). Every edge request streams trace events to the React Control Room UI over Server-Sent Events (`/api/v1/infer/stream`).
 
 <div align="center">
 <picture>
@@ -272,7 +272,7 @@ npm ci
 npm run dev
 ```
 
-Open **`http://127.0.0.1:5173`** (or run a quick health check: `curl http://127.0.0.1:8000/api/health`).
+Open **`http://127.0.0.1:5173`** (or run a quick health check: `curl http://127.0.0.1:8000/api/v1/health`).
 
 ## Challenge FAQ and Deep Dives
 
