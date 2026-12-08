@@ -13,6 +13,10 @@
 
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)&nbsp;&nbsp;![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)&nbsp;&nbsp;![React](https://img.shields.io/badge/React_19-Vite_6-20232A?style=flat-square&logo=react&logoColor=61DAFB)&nbsp;&nbsp;![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-QInt8-005CED?style=flat-square&logo=onnx&logoColor=white)
 
+<br>
+
+[![Live Demo](https://img.shields.io/badge/▶_Launch_Live_Demo-Codespaces-1D3CFF?style=for-the-badge&logo=github&logoColor=white)](https://kairo-judges-demo-7v4xqrxrq4q53x4w4-5173.app.github.dev)
+
 </div>
 
 ---
