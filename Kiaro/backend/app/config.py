@@ -40,6 +40,7 @@ class Settings(BaseSettings):
 
     verifier_model: str = Field(default="deepseek/deepseek-v4.1-flash-1017")
     large_vision_model: str = Field(default="deepseek/deepseek-v4-flash-vision-exp")
+    compare_large_model: str = Field(default="deepseek/deepseek-chat-v3-0324")
 
     sla_ms: float = Field(default=2000.0)
     simple_gate_threshold: float = Field(default=0.65)
@@ -49,6 +50,7 @@ class Settings(BaseSettings):
 
     model_cache_dir: Path = Field(default=BACKEND_DIR / "model_cache")
     trace_db_path: Path = Field(default=BACKEND_DIR / "trace_data" / "traces.db")
+    rag_db_path: Path = Field(default=BACKEND_DIR / "trace_data" / "rag.db")
     benchmarks_dir: Path = Field(default=BACKEND_DIR / "data" / "benchmarks")
 
 

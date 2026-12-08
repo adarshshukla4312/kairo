@@ -32,7 +32,9 @@ _VISUAL_DEICTIC_RE = re.compile(
 )
 _KB_PERSONAL_RE = re.compile(
     r"\b(kairo|spectov|defxv|snh|campus|university|policy|policies|ada|cart|deadline|"
-    r"warranty|manual|protocol|knowledge\s+base|kb|my|mine|our|ours|we|i'm|i\s+am|i\s+have)\b",
+    r"warranty|manual|protocol|knowledge\s+base|kb|my|mine|our|ours|we|i'm|i\s+am|i\s+have|"
+    r"log|logs|incident|inc-\d+|outage|502|401|oom|oomkilled|webhook|stripe|slo|sla|sev-?[12]|"
+    r"runbook|postmortem|checkout-api|edge-eu-west|onnxruntime-worker|billing-cron|dlq|dead-letter|hotfix|canary|rollback)\b",
     re.IGNORECASE,
 )
 _STRUCTURAL_RE = re.compile(r"[\n\r`{}\[\]|;]|https?://|www\.", re.IGNORECASE)
@@ -41,10 +43,11 @@ _EXPLICIT_VISUAL_RE = re.compile(
     r"\b("
     r"what\s+am\s+i\s+holding|in\s+my\s+hand|in\s+front\s+of\s+me|what\s+do\s+you\s+see|"
     r"can\s+you\s+see|look\s+at|describe\s+(this|the\s+scene|what\s+you\s+see|my)|"
-    r"read\s+(this|that|the\s+label|the\s+sign|the\s+bottle|the\s+page|the\s+screen)|"
+    r"read\s+(this|that|it|the\s+label|the\s+sign|the\s+bottle|the\s+page|the\s+screen)|"
+    r"what\s+(is|are)\s+(this|that|these|those)|which\s+\w+\s+is\s+(this|that)|"
     r"what\s+(color|colour|brand|flavor|flavour|object|item|bottle|shirt|jacket)\s+is|"
     r"how\s+many\s+(people|persons|bottles|cups|fingers|items|objects)\s+(are|do\s+you\s+see)|"
-    r"what\s+does\s+(this|that|the\s+sign|the\s+label|the\s+screen)\s+say|"
+    r"what\s+does\s+(this|that|it|the\s+sign|the\s+label|the\s+screen)\s+say|"
     r"camera|picture|photo|image|wearing|on\s+my\s+(desk|table|screen)"
     r")\b",
     re.IGNORECASE,

@@ -24,17 +24,6 @@ def solve_budget(
     sla_ms: float = 2000.0,
 ) -> BudgetEnvelope:
     """Allocate model tier, token headroom, tail-hedge timing, and verification plan."""
-    if is_voi_clarify:
-        return BudgetEnvelope(
-            plan=ExecutionPlan.P1_VOI_CLARIFY,
-            band="B1_MICRO",
-            max_completion_tokens=180,
-            reasoning_effort="none",
-            sla_ms=sla_ms,
-            hedge_after_ms=680.0,
-            reason=f"irreducible_ambiguity={signals.irreducible_ambiguity:.2f} >= 0.58",
-        )
-
     if wants_vision and has_captured_frame:
         use_large_vis = (
             signals.vision_route == "large_vision"
@@ -58,12 +47,23 @@ def solve_budget(
         return BudgetEnvelope(
             plan=ExecutionPlan.P_VISION_SMALL,
             band="B2_FAST",
-            max_completion_tokens=240,
+            max_completion_tokens=360,
             reasoning_effort="none",
             sla_ms=sla_ms,
             hedge_after_ms=680.0,
             image_profile=profile,
             reason="small_vision_fast_selected",
+        )
+
+    if is_voi_clarify:
+        return BudgetEnvelope(
+            plan=ExecutionPlan.P1_VOI_CLARIFY,
+            band="B1_MICRO",
+            max_completion_tokens=180,
+            reasoning_effort="none",
+            sla_ms=sla_ms,
+            hedge_after_ms=680.0,
+            reason=f"irreducible_ambiguity={signals.irreducible_ambiguity:.2f} >= 0.58",
         )
 
     risk_thresh = 0.40 if policy_mode == PolicyMode.HIGH_ASSURANCE else (0.72 if policy_mode == PolicyMode.ECO else 0.55)
@@ -74,7 +74,7 @@ def solve_budget(
         or signals.trap_risk >= trap_thresh
         or (signals.complexity_score >= 0.68 and signals.high_risk >= 0.35)
     )
-    if needs_verify and sla_rem_ms >= 800.0:
+    if needs_verify and (sla_rem_ms >= 350.0 or signals.high_risk >= 0.65):
         return BudgetEnvelope(
             plan=ExecutionPlan.P4_SPEC_PARALLEL_VERIFY,
             band="B4_CRITICAL",

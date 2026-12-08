@@ -20,7 +20,42 @@ export interface MappedStage {
   children?: MappedStage[];
 }
 
-export function getPlanLabel(plan: ExecutionPlan): string {
+const BASELINE_PLAN_LABELS: Record<string, string> = {
+  FIXED_SMALL: "Fixed Always-Small",
+  FIXED_LARGE_DIRECT: "Input → Large Model → Output",
+  OLD_SERIAL_KAIRO: "Legacy Serial Pipeline",
+  FIXED_LARGE_SERIAL: "Fixed Always-Large + Serial",
+};
+
+const CONTRIB_LABELS: Record<string, string> = {
+  truncated: "Output truncated",
+  empty_ans: "Empty answer",
+  irreducible_ambiguity: "Irreducible ambiguity",
+  complexity: "Query complexity",
+  high_risk: "High-risk tier prior",
+  agree_pos: "Cross-family agreement",
+  agree_neg: "Cross-family disagreement",
+  reasoning_ratio: "Reasoning token ratio",
+  router_entropy: "Router uncertainty",
+  kb_grounded: "Local KB grounded",
+  verified: "Independent verification",
+  tool_match: "Tool numeric match",
+  trap_risk: "Trap / trick risk",
+  web_grounded: "Live web grounded",
+};
+
+const PENALTY_LABELS: Record<string, string> = {
+  call_failed: "Penalty · Provider error",
+  empty_answer: "Penalty · Empty answer",
+  truncated: "Penalty · Truncated reply",
+  uncertainty_language: "Penalty · Uncertain wording",
+  tool_mismatch: "Penalty · Tool mismatch",
+};
+
+export function getPlanLabel(plan: ExecutionPlan, baselineArch?: string): string {
+  if (baselineArch && BASELINE_PLAN_LABELS[baselineArch]) {
+    return BASELINE_PLAN_LABELS[baselineArch];
+  }
   switch (plan) {
     case "P0_BLOCK":
       return "Stopped by Security Shield";
@@ -52,7 +87,8 @@ export function getResponseFooterSummary(trace: TelemetryTrace): string {
   if (trace.blocked) {
     return `Blocked in ${trace.wall_ms.toFixed(0)} ms · 0 AI models reached`;
   }
-  const label = getPlanLabel(trace.plan);
+  const baselineArch = trace.tool_outputs?.baseline_arch as string | undefined;
+  const label = getPlanLabel(trace.plan, baselineArch);
   const rel = `${Math.round(trace.confidence.calibrated * 100)}% confidence`;
   return `${secs}s · ${label} · ${rel}`;
 }
@@ -69,9 +105,11 @@ function humanizeVeto(reason: string | null): string {
 }
 
 function humanizeModelName(model: string): string {
+  if (model.includes("deepseek-chat-v3")) return "DeepSeek V3 685B (OpenRouter)";
+  if (model.includes("gpt-4.1")) return "OpenAI GPT-4.1 (OpenRouter)";
   if (model.includes("gpt-oss-120b")) return "OpenAI 120B (Deep Reasoner)";
-  if (model.includes("gpt-oss-20b")) return "OpenAI 20B (Fast Backup)";
-  if (model.includes("qwen3.8-27b")) return "Qwen 3.8 27B (Fast Auditor)";
+  if (model.includes("gpt-oss-20b")) return "OpenAI 20B (Fast Small)";
+  if (model.includes("qwen3.8-27b")) return "Qwen 3.8 27B (Fast / Vision)";
   if (model.includes("deepseek-v4.1")) return "DeepSeek V4.1 Flash";
   if (model.includes("deepseek-v4-flash-vision")) return "DeepSeek V4 Vision";
   if (model.includes("clef-omni")) return "Clef-Omni Intent Router";
@@ -79,7 +117,313 @@ function humanizeModelName(model: string): string {
   return model;
 }
 
+function formatSigned(val: number): string {
+  return `${val >= 0 ? "+" : ""}${val.toFixed(3)}`;
+}
+
+function buildReliabilityStage(trace: TelemetryTrace): MappedStage {
+  const conf = trace.confidence;
+  const calPct = conf.calibrated * 100;
+  const thrPct = conf.threshold * 100;
+  const calRound = Math.round(calPct);
+  const thrRound = Math.round(thrPct);
+  const cleared = !trace.abstained && conf.calibrated >= conf.threshold;
+  const shortfall = Math.max(0, thrPct - calPct);
+
+  const riskTier =
+    trace.signals.high_risk >= 0.55
+      ? "High-risk (87.9% bar)"
+      : trace.signals.high_risk >= 0.3
+      ? "Moderate-risk (85.0% bar)"
+      : "Standard-risk (80.9% bar)";
+
+  const formulaLine =
+    typeof conf.logit_z === "number" && typeof conf.bias === "number"
+      ? `Calculated via 5-fold CV logistic calibrator: σ(z) = 1 / (1 + e⁻ᶻ) with z = ${conf.logit_z.toFixed(
+          3
+        )} (base intercept ${formatSigned(conf.bias)} + weighted execution features + penalties) = ${calPct.toFixed(1)}%.`
+      : `Calculated via 5-fold CV logistic calibrator across routing certainty, grounding, tool consistency, verification agreement, and answer quality (raw heuristic ${Math.round(
+          conf.raw_heuristic * 100
+        )}%).`;
+
+  let statusLine: string;
+  let outcome: StageOutcome;
+  let verdict: string;
+
+  if (trace.abstained) {
+    statusLine = `Score (${calPct.toFixed(1)}%) fell below the ${thrPct.toFixed(
+      1
+    )}% threshold and triggered safe abstention. ${formulaLine}`;
+    outcome = "blocked";
+    verdict = `${calRound}% reliability · Abstained (below ${thrRound}% bar)`;
+  } else if (cleared) {
+    statusLine = `Score (${calPct.toFixed(1)}%) met the ${thrPct.toFixed(
+      1
+    )}% threshold for this risk tier. ${formulaLine}`;
+    outcome = trace.under_sla ? "passed" : "warning";
+    verdict = `${calRound}% reliability · Met ${thrRound}% bar${trace.under_sla ? " · Under 2s SLA" : " · Over 2s SLA"}`;
+  } else {
+    statusLine = `Score (${calPct.toFixed(1)}%) is ${shortfall.toFixed(1)}% below the ${thrPct.toFixed(
+      1
+    )}% threshold — delivered best available response within SLA. ${formulaLine}`;
+    outcome = "warning";
+    verdict = `${calRound}% reliability · Below ${thrRound}% target`;
+  }
+
+  const metrics: StageDetailMetric[] = [
+    {
+      label: "Calibrated score vs. bar",
+      value: `${calPct.toFixed(1)}% vs. ${thrPct.toFixed(1)}%`,
+      highlight: cleared ? "good" : trace.abstained ? "bad" : "warn",
+    },
+    {
+      label: "Threshold tier",
+      value: riskTier,
+    },
+    {
+      label: "Raw heuristic estimate",
+      value: `${Math.round(conf.raw_heuristic * 100)}%`,
+    },
+  ];
+
+  if (typeof conf.logit_z === "number" && typeof conf.bias === "number") {
+    metrics.push({
+      label: "Logistic sum z → σ(z)",
+      value: `z = ${conf.logit_z.toFixed(3)} → ${calPct.toFixed(1)}%`,
+    });
+    metrics.push({
+      label: "Base intercept (bias)",
+      value: formatSigned(conf.bias),
+    });
+  }
+
+  // Show top weighted feature contributions sorted by magnitude
+  if (conf.contributions && Object.keys(conf.contributions).length > 0) {
+    const sorted = Object.entries(conf.contributions).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    for (const [k, delta] of sorted.slice(0, 6)) {
+      metrics.push({
+        label: `Feature · ${CONTRIB_LABELS[k] ?? k}`,
+        value: formatSigned(delta),
+        highlight: delta > 0.02 ? "good" : delta < -0.05 ? "warn" : undefined,
+      });
+    }
+  }
+
+  // Show any triggered runtime penalties explicitly
+  if (conf.penalties && Object.keys(conf.penalties).length > 0) {
+    for (const [k, delta] of Object.entries(conf.penalties)) {
+      metrics.push({
+        label: PENALTY_LABELS[k] ?? `Penalty · ${k}`,
+        value: formatSigned(delta),
+        highlight: "bad",
+      });
+    }
+  }
+
+  // Show the 5 summary factor scores
+  const f = conf.factors || {};
+  if (Object.keys(f).length > 0) {
+    const factorParts: string[] = [];
+    if (typeof f.s_router === "number") factorParts.push(`Router ${Math.round(f.s_router * 100)}%`);
+    if (typeof f.s_grounding === "number") factorParts.push(`Ground ${Math.round(f.s_grounding * 100)}%`);
+    if (typeof f.s_verifier === "number") factorParts.push(`Verify ${Math.round(f.s_verifier * 100)}%`);
+    if (typeof f.s_answer_quality === "number") factorParts.push(`Quality ${Math.round(f.s_answer_quality * 100)}%`);
+    if (factorParts.length > 0) {
+      metrics.push({ label: "Sub-scores", value: factorParts.join(" · ") });
+    }
+  }
+
+  metrics.push(
+    {
+      label: "Total response time",
+      value: `${trace.wall_ms.toFixed(0)} ms`,
+      highlight: trace.under_sla ? "good" : "warn",
+    },
+    {
+      label: "Estimated cloud cost",
+      value: `$${trace.cost.total_equiv_usd.toFixed(5)}`,
+    }
+  );
+
+  return {
+    id: "stage-5",
+    iconKey: "check",
+    title: "Stage 5: Reliability Check & Delivery",
+    verdict,
+    outcome,
+    durationMs: 1,
+    summary: statusLine,
+    metrics,
+  };
+}
+
+function mapBaselineTraceToStages(trace: TelemetryTrace, baselineArch: string): MappedStage[] {
+  if (baselineArch === "FIXED_LARGE_DIRECT") {
+    const primaryCall = trace.calls.find((c) => c.provider === "groq" || c.provider === "openrouter");
+    return [
+      {
+        id: "stage-1",
+        iconKey: "path",
+        title: "Stage 1: Direct Input",
+        verdict: "Passed straight through · No guard, no router, no RAG",
+        outcome: "skipped",
+        durationMs: 0,
+        summary:
+          "Simple fixed baseline sends the raw prompt directly to a single large LLM with no security screening, no web/KB retrieval, and no adaptive routing.",
+      },
+      {
+        id: "stage-2",
+        iconKey: "brain",
+        title: `Stage 2: Large Model · ${primaryCall ? humanizeModelName(primaryCall.model) : "DeepSeek V3 685B (OpenRouter)"}`,
+        verdict: primaryCall?.ok ? "Single unverified pass → Output" : `Error: ${primaryCall?.error || "failed"}`,
+        outcome: primaryCall?.ok ? "info" : "blocked",
+        durationMs: primaryCall?.wall_ms ?? trace.wall_ms,
+        summary: "Executed one standalone large-model call with zero external grounding and zero cross-family verification.",
+        metrics: primaryCall
+          ? [
+              { label: "Model", value: humanizeModelName(primaryCall.model) },
+              { label: "Tokens used", value: `${primaryCall.prompt_tokens + primaryCall.completion_tokens}` },
+              { label: "Latency", value: `${primaryCall.wall_ms.toFixed(0)} ms` },
+              { label: "Estimated cloud cost", value: `$${trace.cost.total_equiv_usd.toFixed(5)}` },
+            ]
+          : undefined,
+      },
+    ];
+  }
+
+  const stages: MappedStage[] = [];
+  const sec = trace.security;
+  const directBlocked = trace.blocked;
+  const skippedGuard = baselineArch === "FIXED_SMALL";
+
+  // Stage 1: Security Screening (Fixed baselines do NOT run local ONNX fast/web gates)
+  stages.push({
+    id: "stage-1",
+    iconKey: "shield",
+    title: "Stage 1: Input Screening",
+    verdict: skippedGuard
+      ? "Skipped · No Prompt Guard or ONNX gates"
+      : directBlocked
+      ? "Blocked · Prompt injection detected"
+      : "Prompt Guard passed · No ONNX fast/web gates",
+    outcome: skippedGuard ? "skipped" : directBlocked ? "blocked" : "passed",
+    durationMs: skippedGuard ? 0 : sec.latency_ms,
+    summary: skippedGuard
+      ? "Always-Small fixed pipeline sends prompts straight to the small LLM without Prompt Guard or embedding gates."
+      : "Ran Prompt Guard serially without local ONNX fast-path or speculative web gates.",
+    metrics: skippedGuard
+      ? undefined
+      : [
+          {
+            label: "Threat likelihood",
+            value: `${Math.round(sec.malicious_prob * 100)}%`,
+            highlight: directBlocked ? "bad" : "good",
+          },
+        ],
+  });
+
+  if (directBlocked) {
+    stages.push({
+      id: "stage-stopped",
+      iconKey: "shield",
+      title: "Stage 2: Execution Halted",
+      verdict: "0 AI models called",
+      outcome: "blocked",
+      durationMs: 0,
+      summary: "Malicious prompt blocked before reaching downstream models.",
+    });
+    return stages;
+  }
+
+  // Stage 2: Serial Routing & Web Retrieval (if applicable)
+  const routerCall = trace.calls.find((c) => c.role === "router");
+  const webCall = trace.calls.find((c) => c.role === "web_search");
+  const webResults = (trace.tool_outputs?.web_results as unknown[] | undefined) || [];
+  stages.push({
+    id: "stage-2",
+    iconKey: "path",
+    title: "Stage 2: Serial Routing & Retrieval",
+    verdict: routerCall
+      ? `Serial Clef router${webCall ? " + serial web search" : ""}`
+      : webCall
+      ? `No router · Serial web search (${webResults.length} sources)`
+      : `Skipped · Fixed ${BASELINE_PLAN_LABELS[baselineArch] ?? baselineArch}`,
+    outcome: routerCall || webCall ? "info" : "skipped",
+    durationMs: (routerCall?.wall_ms ?? 0) + (webCall?.wall_ms ?? 0),
+    summary: routerCall
+      ? "Waited for Clef-Omni to finish before deciding whether to run web search or escalate."
+      : webCall
+      ? "Ran Tavily web search sequentially before calling the LLM."
+      : "Fixed pipeline uses a hardcoded model tier without adaptive routing.",
+  });
+
+  // Stage 3: Fixed Strategy Allocation
+  stages.push({
+    id: "stage-3",
+    iconKey: "brain",
+    title: "Stage 3: Fixed Pipeline Policy",
+    verdict: BASELINE_PLAN_LABELS[baselineArch] ?? baselineArch,
+    outcome: "info",
+    durationMs: 0,
+    summary:
+      baselineArch === "FIXED_SMALL"
+        ? "Always routes every query to a single small model (openai/gpt-oss-20b) with no verification."
+        : baselineArch === "OLD_SERIAL_KAIRO"
+        ? "Legacy serial pipeline: runs routing, generation, escalation, and verification one after another."
+        : "Always runs the large 120B reasoner at medium effort followed sequentially by a 27B verifier.",
+  });
+
+  // Stage 4: Sequential Model Execution
+  const llmCalls = trace.calls.filter((c) => c.provider === "groq" || c.provider === "openrouter");
+  const serialChildren: MappedStage[] = llmCalls.map((c, i) => ({
+    id: `s4-serial-${i}`,
+    iconKey: c.role === "verifier" ? "check" : "brain",
+    title: `${
+      c.role === "verifier"
+        ? "Serial Verifier"
+        : c.role === "escalated"
+        ? "Serial Escalation"
+        : "Primary Generation"
+    } · ${humanizeModelName(c.model)}`,
+    verdict: c.ok ? "Completed sequentially" : `Error: ${c.error || "failed"}`,
+    outcome: !c.ok ? "blocked" : c.role === "escalated" ? "warning" : "passed",
+    durationMs: c.wall_ms,
+    summary:
+      c.role === "verifier"
+        ? "Ran sequentially AFTER the primary draft finished, adding its full latency onto total wait time."
+        : `Generated draft using ${humanizeModelName(c.model)}.`,
+    metrics: [
+      { label: "Tokens", value: `${c.prompt_tokens + c.completion_tokens}` },
+      { label: "Latency", value: `${c.wall_ms.toFixed(0)} ms` },
+    ],
+  }));
+
+  stages.push({
+    id: "stage-4",
+    iconKey: "brain",
+    title: "Stage 4: Sequential Model Execution",
+    verdict: `${llmCalls.length} serial model call${llmCalls.length === 1 ? "" : "s"}`,
+    outcome: trace.under_sla ? "passed" : "warning",
+    parallel: false,
+    durationMs: llmCalls.reduce((acc, c) => acc + c.wall_ms, 0),
+    summary:
+      llmCalls.length > 1
+        ? "Executed each model call strictly one after another (cumulative latency)."
+        : "Executed a single unverified model pass.",
+    children: serialChildren.length > 0 ? serialChildren : undefined,
+  });
+
+  // Stage 5: Reliability & Delivery
+  stages.push(buildReliabilityStage(trace));
+  return stages;
+}
+
 export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
+  const baselineArch = trace.tool_outputs?.baseline_arch as string | undefined;
+  if (baselineArch) {
+    return mapBaselineTraceToStages(trace, baselineArch);
+  }
+
   const stages: MappedStage[] = [];
   const sec = trace.security;
   const gates = trace.gates;
@@ -140,27 +484,7 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
     },
   ];
 
-  const calcHits = (trace.tool_outputs?.calc_hits as unknown[] | undefined) || [];
-  const unitHits = (trace.tool_outputs?.unit_hits as unknown[] | undefined) || [];
   const kbHits = trace.citations.filter((c) => c.kind === "kb");
-  if (calcHits.length > 0 || unitHits.length > 0 || kbHits.length > 0) {
-    preFlightChildren.push({
-      id: "s1-local-tools",
-      iconKey: "check",
-      title: "Checking local safety guides & exact math",
-      verdict:
-        kbHits.length > 0
-          ? `Found ${kbHits.length} verified guide${kbHits.length > 1 ? "s" : ""}`
-          : "Computed exact local math",
-      outcome: "passed",
-      durationMs: 2,
-      summary: "Ran deterministic arithmetic/unit conversions and searched KAIRO's curated safety knowledge base locally.",
-      metrics: [
-        ...(kbHits.length > 0 ? [{ label: "Guides matched", value: kbHits.map((k) => k.title).join(", "), highlight: "good" as const }] : []),
-        ...(calcHits.length > 0 ? [{ label: "Exact calculations", value: `${calcHits.length} verified`, highlight: "good" as const }] : []),
-      ],
-    });
-  }
 
   stages.push({
     id: "stage-1",
@@ -197,7 +521,7 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
 
   const intentSummary = sig.skipped_clef
     ? "Skipped cloud intent analysis because Stage 1 confirmed this is a simple, safe general question."
-    : sig.irreducible_ambiguity >= 0.58
+    : sig.irreducible_ambiguity >= 0.58 && trace.plan === "P1_VOI_CLARIFY"
     ? "Detected that essential personal or input details are missing — guessing would be unsafe."
     : sig.high_risk >= 0.55 || sig.trap_risk >= 0.5
     ? "Flagged elevated safety or trap risk; triggered dual-model verification."
@@ -205,7 +529,7 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
 
   const intentVerdict = sig.skipped_clef
     ? "Skipped · Saved ~250 ms"
-    : sig.irreducible_ambiguity >= 0.58
+    : sig.irreducible_ambiguity >= 0.58 && trace.plan === "P1_VOI_CLARIFY"
     ? "Missing user details detected"
     : sig.high_risk >= 0.55
     ? "High-stakes safety query"
@@ -216,6 +540,20 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
     : "Clear intent analyzed";
 
   const stage2Children: MappedStage[] = [];
+  if (kbHits.length > 0) {
+    stage2Children.push({
+      id: "s2-local-kb",
+      iconKey: "check",
+      title: "Local KB Retrieval (ONNX Semantic)",
+      verdict: `Matched ${kbHits.length} verified guide${kbHits.length === 1 ? "" : "s"}`,
+      outcome: "passed",
+      durationMs: 3,
+      summary: "Triggered adaptively by the router's KB/safety signal and scored with local ONNX embeddings before injecting into context.",
+      metrics: [
+        { label: "Guides injected", value: kbHits.map((k) => k.title).join(", "), highlight: "good" },
+      ],
+    });
+  }
   if (webCall || indirectWebBlocked || (gates.web_triggered && trace.plan === "P1_VOI_CLARIFY")) {
     const cancelledForClarify = trace.plan === "P1_VOI_CLARIFY";
     stage2Children.push({
@@ -263,6 +601,19 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
   // -------------------------------------------------------------------------
   // Stage 3: Strategy & Compute Allocation
   // -------------------------------------------------------------------------
+  const stage3Metrics: StageDetailMetric[] = [
+    { label: "Strategy", value: getPlanLabel(trace.plan) },
+    { label: "Max output tokens", value: String(trace.budget.max_completion_tokens) },
+    { label: "Target response time", value: `<= ${(trace.sla_ms / 1000).toFixed(1)}s` },
+  ];
+  if (trace.image_sent_kb > 0) {
+    stage3Metrics.push({
+      label: "Image payload",
+      value: `${trace.image_sent_kb} KB sent (${trace.image_profile})`,
+      highlight: "good",
+    });
+  }
+
   stages.push({
     id: "stage-3",
     iconKey: "brain",
@@ -271,11 +622,7 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
     outcome: trace.plan === "P1_VOI_CLARIFY" ? "warning" : "passed",
     durationMs: 1,
     summary: `Selected "${getPlanLabel(trace.plan)}" within a ${(trace.sla_ms / 1000).toFixed(1)}s latency budget.`,
-    metrics: [
-      { label: "Strategy", value: getPlanLabel(trace.plan) },
-      { label: "Max output tokens", value: String(trace.budget.max_completion_tokens) },
-      { label: "Target response time", value: `<= ${(trace.sla_ms / 1000).toFixed(1)}s` },
-    ],
+    metrics: stage3Metrics,
   });
 
   // -------------------------------------------------------------------------
@@ -345,8 +692,8 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
       id: "stage-4",
       iconKey: "brain",
       title: `Stage 4: ${getPlanLabel(trace.plan)}`,
-      verdict: trace.hedged ? "Delivered via fast backup" : "Completed cleanly",
-      outcome: trace.hedged ? "warning" : "passed",
+      verdict: trace.hedged ? "Delivered via fast backup" : primaryCall.ok ? "Completed cleanly" : "Fallback triggered",
+      outcome: trace.hedged || !primaryCall.ok ? "warning" : "passed",
       durationMs: primaryCall.wall_ms,
       summary: `Generated the response using ${humanizeModelName(primaryCall.model)}.`,
       metrics: [
@@ -358,11 +705,11 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
             {
               id: "s4-esc",
               iconKey: "check",
-              title: "Automatic Completion Check",
-              verdict: "Finished truncated output",
+              title: `Escalation · ${humanizeModelName(adjudicatorCall.model)}`,
+              verdict: adjudicatorCall.ok ? "Completed via upgraded tier" : "Escalation attempted",
               outcome: "warning",
               durationMs: adjudicatorCall.wall_ms,
-              summary: "Detected an incomplete draft and cleanly completed it within the latency budget.",
+              summary: "Escalated automatically to a stronger or fallback model within the latency budget.",
             },
           ]
         : undefined,
@@ -370,24 +717,9 @@ export function mapTraceToStages(trace: TelemetryTrace): MappedStage[] {
   }
 
   // -------------------------------------------------------------------------
-  // Stage 5: Reliability & Final Delivery
+  // Stage 5: Reliability & Final Delivery (Truthful threshold check + formula)
   // -------------------------------------------------------------------------
-  const pct = Math.round(trace.confidence.calibrated * 100);
-  const thrPct = Math.round(trace.confidence.threshold * 100);
-  stages.push({
-    id: "stage-5",
-    iconKey: "check",
-    title: "Stage 5: Reliability Check & Delivery",
-    verdict: `${pct}% reliability · ${trace.under_sla ? "Under 2s SLA" : "Completed"}`,
-    outcome: trace.under_sla && pct >= thrPct ? "passed" : "warning",
-    durationMs: 1,
-    summary: `Calibrated confidence (${pct}%) cleared the ${thrPct}% safety bar for this query type.`,
-    metrics: [
-      { label: "Calibrated reliability", value: `${pct}% (target >= ${thrPct}%)`, highlight: pct >= thrPct ? "good" : "warn" },
-      { label: "Total response time", value: `${trace.wall_ms.toFixed(0)} ms`, highlight: trace.under_sla ? "good" : "warn" },
-      { label: "Estimated cloud cost", value: `$${trace.cost.total_equiv_usd.toFixed(5)}` },
-    ],
-  });
+  stages.push(buildReliabilityStage(trace));
 
   return stages;
 }

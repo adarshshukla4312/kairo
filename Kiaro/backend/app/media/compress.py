@@ -5,7 +5,7 @@ import base64
 import io
 import re
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.contracts import ImageProfile
 
@@ -35,7 +35,7 @@ def compress_image_for_vlm(raw_bytes: bytes, profile: ImageProfile) -> tuple[str
     if profile == "none":
         raise ValueError("Cannot compress image with profile='none'")
     max_edge, quality = PROFILE_SPECS[profile]
-    img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_bytes))).convert("RGB")
     orig_w, orig_h = img.size
     img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
 

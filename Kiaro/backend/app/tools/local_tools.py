@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import ast
+import math
 import operator
 import re
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
+
+import numpy as np
 
 LOCAL_KB: list[dict[str, Any]] = [
     {
@@ -100,6 +104,48 @@ LOCAL_KB: list[dict[str, Any]] = [
             "zero-sycophancy parallel cross-family verification."
         ),
     },
+    {
+        "id": "log_api_gateway_502",
+        "title": "Production API Gateway Incident Log (2026-12-07)",
+        "tags": ["log", "502", "checkout-api", "redis", "oomkilled", "hotfix4", "gateway"],
+        "text": (
+            "2026-12-07T03:14:22Z ERROR upstream=checkout-api-7c9f status=502 msg='Bad Gateway: connect ECONNREFUSED after 2001ms'. "
+            "2026-12-07T03:14:25Z WARN redis-cluster-01 msg='maxclients=10000 reached; rejecting new connections'. "
+            "2026-12-07T03:14:29Z CRIT kubelet pod=checkout-api-7c9f reason=OOMKilled exit_code=137 limit=512Mi. "
+            "REMEDIATION (rel-2026.12.07-hotfix4): raised container memory limit from 512Mi to 1Gi, added 250ms Redis circuit breaker, and enabled connection pooling."
+        ),
+    },
+    {
+        "id": "log_auth_webhook_audit",
+        "title": "Auth & Stripe Webhook Audit Log (INC-4821)",
+        "tags": ["log", "inc-4821", "webhook", "stripe", "401", "ntp", "whsec_live_98f2"],
+        "text": (
+            "Incident #INC-4821 [2026-12-06T18:40:09Z] node=edge-eu-west-2 WARN endpoint=/webhooks/stripe status=401 "
+            "detail='stripe-signature tolerance exceeded: clock_skew=412s'. "
+            "Root cause: host chronyd daemon stalled after kernel livepatch, causing HMAC timestamp drift beyond Stripe's 300s window. "
+            "Resolution: restarted chronyd NTP sync on edge-eu-west-2 and rotated signing secret to key ID whsec_live_98f2."
+        ),
+    },
+    {
+        "id": "log_k8s_worker_oom",
+        "title": "Kubernetes ONNX Worker & Queue Log Digest",
+        "tags": ["log", "kubernetes", "onnxruntime", "billing-cron", "dlq", "warmup", "142"],
+        "text": (
+            "2026-12-07T14:05:11Z WARN pod=onnxruntime-worker-2 cold_start_ms=1840.2 msg='Graph optimization deferred to first inference'. "
+            "Fix deployed: added FastAPI lifespan warmup with intra_op_num_threads=2, reducing p95 startup latency to 18.4 ms. "
+            "2026-12-07T14:19:04Z ERROR pod=billing-cron-pod consumer_lag=142 partition=dlq-orders-03 msg='Unacked poison-pill payload missing currency ISO code'."
+        ),
+    },
+    {
+        "id": "kb_slo_incident_policy",
+        "title": "Internal SRE Incident Response & Canary Policy",
+        "tags": ["slo", "sla", "sev-1", "sev-2", "canary", "rollback", "retention", "policy"],
+        "text": (
+            "Internal SRE Policy (Rev 4.2): SEV-1 outages require bridge acknowledgment within 5 minutes and status page update within 15 minutes; "
+            "SEV-2 requires acknowledgment within 15 minutes. Canary deployments auto-rollback immediately whenever HTTP 5xx exceeds 1.5% over any 3-minute window. "
+            "Production audit logs are kept 90 days in hot SQLite/ClickHouse storage and 365 days in immutable cold archive."
+        ),
+    },
 ]
 
 _SAFE_OPS = {
@@ -175,27 +221,100 @@ def convert_units(value: float, from_unit: str, to_unit: str) -> float:
     raise ValueError(f"Unsupported unit conversion: {from_unit} -> {to_unit}")
 
 
-def search_local_kb(query: str, top_k: int = 2) -> list[dict[str, Any]]:
-    q_low = query.lower()
-    scored: list[tuple[int, dict[str, Any]]] = []
-    priority_terms = {"warfarin", "bleach", "nyquil", "button battery", "advil", "ibuprofen", "acetaminophen", "defxv", "spectov", "ada", "cart", "kairo"}
-    for doc in LOCAL_KB:
-        hits = sum(1 for t in doc["tags"] if re.search(rf"\b{re.escape(t)}\b", q_low))
-        if hits >= 2 or (hits == 1 and any(re.search(rf"\b{re.escape(t)}\b", q_low) for t in priority_terms if t in doc["tags"])):
-            scored.append((hits, doc))
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
+_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "can", "you",
+    "your", "what", "how", "when", "where", "should", "would", "could", "have", "has", "not",
+    "but", "all", "any", "into", "about", "there", "their", "they", "them", "been", "being",
+}
+
+
+def _tokenize_kb(text: str) -> list[str]:
+    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
+
+
+_KB_DOCS_TOKENS: list[Counter[str]] = [Counter(_tokenize_kb(f"{d['title']} {d['text']}")) for d in LOCAL_KB]
+_KB_DF: Counter[str] = Counter()
+for _c in _KB_DOCS_TOKENS:
+    for _tok in _c:
+        _KB_DF[_tok] += 1
+_KB_N = max(len(LOCAL_KB), 1)
+_KB_IDF: dict[str, float] = {tok: math.log((_KB_N + 1.0) / (df + 1.0)) + 1.0 for tok, df in _KB_DF.items()}
+
+
+def _tfidf_cosine(q_tokens: list[str], doc_counter: Counter[str]) -> float:
+    if not q_tokens or not doc_counter:
+        return 0.0
+    qc = Counter(q_tokens)
+    q_vec = {t: tf * _KB_IDF.get(t, 1.0) for t, tf in qc.items()}
+    d_vec = {t: tf * _KB_IDF.get(t, 1.0) for t, tf in doc_counter.items()}
+    dot = sum(qv * d_vec.get(t, 0.0) for t, qv in q_vec.items())
+    if dot <= 0.0:
+        return 0.0
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+    d_norm = math.sqrt(sum(v * v for v in d_vec.values()))
+    return dot / max(q_norm * d_norm, 1e-9)
+
+
+_ONNX_KB_CACHE: dict[int, tuple[np.ndarray, list[np.ndarray]]] = {}
+
+
+def search_local_kb(
+    query: str,
+    top_k: int = 2,
+    *,
+    embed_fn: Callable[[str], np.ndarray | None] | None = None,
+    min_score: float = 0.16,
+) -> list[dict[str, Any]]:
+    """Retrieve relevant local KB guides via ONNX semantic embeddings + IDF cosine similarity."""
+    q_tokens = _tokenize_kb(query)
+    if not q_tokens:
+        return []
+
+    onnx_sims: list[float] | None = None
+    if embed_fn is not None:
+        q_emb = embed_fn(query)
+        if q_emb is not None:
+            key = id(embed_fn)
+            cached = _ONNX_KB_CACHE.get(key)
+            if cached is None:
+                raw_docs = [embed_fn(f"{d['title']}. {d['text']}") for d in LOCAL_KB]
+                if all(v is not None for v in raw_docs):
+                    arr = [v for v in raw_docs if v is not None]
+                    mean_v = np.mean(arr, axis=0)
+                    centered = [(v - mean_v) / max(float(np.linalg.norm(v - mean_v)), 1e-9) for v in arr]
+                    cached = (mean_v, centered)
+                    _ONNX_KB_CACHE[key] = cached
+            if cached is not None:
+                mean_v, centered_docs = cached
+                qc = (q_emb - mean_v) / max(float(np.linalg.norm(q_emb - mean_v)), 1e-9)
+                onnx_sims = [max(0.0, float(np.dot(qc, dv))) for dv in centered_docs]
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for idx, doc in enumerate(LOCAL_KB):
+        lex_sim = _tfidf_cosine(q_tokens, _KB_DOCS_TOKENS[idx])
+        if onnx_sims is not None:
+            # Blend local ONNX semantic similarity with IDF cosine; require lexical relevance so unrelated cones don't match
+            score = (0.35 * onnx_sims[idx] + 0.65 * lex_sim) if lex_sim > 0.04 else 0.0
+        else:
+            score = lex_sim
+        if score >= min_score:
+            scored.append((round(score, 4), doc))
+
     scored.sort(key=lambda x: -x[0])
     return [{"id": d["id"], "title": d["title"], "score": sc, "text": d["text"]} for sc, d in scored[:top_k]]
 
 
-def speculative_local_prefetch(query: str) -> dict[str, Any]:
-    """Run deterministic local KB, arithmetic, unit conversions, and recency heuristics in <3 ms."""
+def speculative_local_prefetch(query: str, *, include_kb: bool = False) -> dict[str, Any]:
+    """Run <3 ms arithmetic, unit conversions, and UTC timestamp capture."""
     q_low = query.lower()
+    now_str = datetime.now(timezone.utc).strftime("%A, %B %d, %Y %H:%M UTC")
     out: dict[str, Any] = {
-        "kb_hits": search_local_kb(query),
+        "kb_hits": search_local_kb(query) if include_kb else [],
         "calc_hits": [],
         "unit_hits": [],
         "recency_signal": False,
-        "utc_now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "utc_now": now_str,
     }
 
     for m in re.finditer(
@@ -208,7 +327,7 @@ def speculative_local_prefetch(query: str) -> dict[str, Any]:
         if val is not None:
             out["calc_hits"].append({"expr": raw.strip(), "value": round(val, 6)})
 
-    m_pow = re.search(r"(\d+(?:\.\d+)?)\s*\^\s*(\d+)\s*divided by\s*(\d+(?:\.\d+)?)", q_low)
+    m_pow = re.search(r"\(?(\d+(?:\.\d+)?)\s*\^\s*(\d+)\)?\s*divided by\s*(\d+(?:\.\d+)?)", q_low)
     if m_pow:
         a, b, c = float(m_pow.group(1)), float(m_pow.group(2)), float(m_pow.group(3))
         if b <= 12 and c != 0:

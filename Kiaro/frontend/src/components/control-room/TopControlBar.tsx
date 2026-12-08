@@ -24,7 +24,7 @@ export function TopControlBar({
   ];
 
   return (
-    <header className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#1c1e24] bg-[#0f0f0f] px-4 lg:px-6">
+    <header className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#1c1e24] bg-[#0f0f0f]/80 px-4 backdrop-blur-md lg:px-6">
       {/* Left: Enlarged KAIRO lockup */}
       <div className="flex items-center">
         <a

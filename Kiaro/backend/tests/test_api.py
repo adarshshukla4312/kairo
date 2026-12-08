@@ -55,10 +55,24 @@ def test_health_infer_traces_and_benchmarks(tmp_path: Path) -> None:
     assert r_one.status_code == 200
     assert r_one.json()["answer"] == "Agra, India."
 
-    r_cmp = client.post("/api/v1/compare", json={"query": "Where is Taj Mahal?", "baseline": "FIXED_LARGE_SERIAL"})
+    r_cmp = client.post("/api/v1/compare", json={"query": "Where is Taj Mahal?", "baseline": "FIXED_LARGE_DIRECT"})
     assert r_cmp.status_code == 200
     assert r_cmp.json()["kairo"]["plan"] == "P2_FAST_SINGLE"
-    assert r_cmp.json()["baseline"]["arch"] == "FIXED_LARGE_SERIAL"
+    assert r_cmp.json()["baseline"]["arch"] == "FIXED_LARGE_DIRECT"
+    assert r_cmp.json()["baseline"]["llm_calls"] == 1
+    assert r_cmp.json()["baseline"]["verified"] is False
+    assert r_cmp.json()["baseline"]["trace"] is not None
+
+    r_cmp_all = client.post("/api/v1/compare/all", json={"query": "Where is Taj Mahal?"})
+    assert r_cmp_all.status_code == 200
+    cmp_all = r_cmp_all.json()
+    assert cmp_all["kairo"]["plan"] == "P2_FAST_SINGLE"
+    assert [b["baseline"]["arch"] for b in cmp_all["baselines"]] == [
+        "FIXED_SMALL",
+        "OLD_SERIAL_KAIRO",
+        "FIXED_LARGE_SERIAL",
+    ]
+    assert all(b["baseline"]["trace"] is not None for b in cmp_all["baselines"])
 
     r_bench = client.get("/api/v1/benchmarks/report")
     assert r_bench.status_code == 200

@@ -1,105 +1,251 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Camera, X } from "@phosphor-icons/react";
 import { uploadMedia } from "../../api/client";
+
+export interface CapturedFrameInfo {
+  mediaId: string;
+  previewUrl: string;
+  kb: number;
+}
+
+export interface KairoVideoStageHandle {
+  captureFrame: (force?: boolean) => Promise<CapturedFrameInfo | null>;
+}
 
 interface KairoVideoStageProps {
   active: boolean;
   audioBands: number[];
-  onFrameUploaded: (mediaId: string, kb: number) => void;
+  onFrameUploaded: (frame: CapturedFrameInfo) => void;
   onClose: () => void;
 }
 
-export function KairoVideoStage({
-  active,
-  audioBands,
-  onFrameUploaded,
-  onClose,
-}: KairoVideoStageProps) {
+function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), type, quality);
+  });
+}
+
+function isUninformativeFrame(px: number[]): boolean {
+  let minVal = 255;
+  let maxVal = 0;
+  let maxChroma = 0;
+  const lumaBuckets = new Set<number>();
+  for (let i = 0; i < px.length; i += 4) {
+    const r = px[i];
+    const g = px[i + 1];
+    const b = px[i + 2];
+    const lo = Math.min(r, g, b);
+    const hi = Math.max(r, g, b);
+    if (lo < minVal) minVal = lo;
+    if (hi > maxVal) maxVal = hi;
+    if (hi - lo > maxChroma) maxChroma = hi - lo;
+    const luma = Math.round((r + g + b) / 3);
+    lumaBuckets.add(Math.floor(luma / 16));
+  }
+  // Reject flat/black warmup frames AND pure 2-tone monochrome split frames (e.g. black top / white bottom)
+  if (maxVal - minVal < 8) return true;
+  if (maxChroma < 8 && lumaBuckets.size <= 2) return true;
+  return false;
+}
+
+function buildThumbnailDataUrl(source: HTMLCanvasElement): string {
+  const tw = 160;
+  const th = Math.max(1, Math.round((source.height / Math.max(source.width, 1)) * tw));
+  const thumb = document.createElement("canvas");
+  thumb.width = tw;
+  thumb.height = th;
+  const tctx = thumb.getContext("2d");
+  if (!tctx) return source.toDataURL("image/jpeg", 0.72);
+  tctx.drawImage(source, 0, 0, tw, th);
+  return thumb.toDataURL("image/jpeg", 0.78);
+}
+
+export const KairoVideoStage = forwardRef<KairoVideoStageHandle, KairoVideoStageProps>(function KairoVideoStage(
+  { active, audioBands, onFrameUploaded, onClose },
+  ref
+) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastPatchRef = useRef<number[] | null>(null);
   const lastUploadAtRef = useRef<number>(0);
-  const [snappedKb, setSnappedKb] = useState<number | null>(null);
+  const latestFrameRef = useRef<CapturedFrameInfo | null>(null);
+  const inFlightRef = useRef<Promise<CapturedFrameInfo | null> | null>(null);
+  const activeRef = useRef(active);
+  const onFrameUploadedRef = useRef(onFrameUploaded);
+
+  activeRef.current = active;
+  onFrameUploadedRef.current = onFrameUploaded;
+
+  const [latestFrame, setLatestFrame] = useState<CapturedFrameInfo | null>(null);
   const [flash, setFlash] = useState(false);
   const [camError, setCamError] = useState<string | null>(null);
 
-  const captureAndUpload = async (force = false) => {
-    const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
-
-    const maxEdge = 1024;
-    const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
-    const w = Math.round(video.videoWidth * scale);
-    const h = Math.round(video.videoHeight * scale);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, w, h);
-
-    // 4x4 patch-diff dedupe within 5 seconds
-    const small = document.createElement("canvas");
-    small.width = 4;
-    small.height = 4;
-    const sctx = small.getContext("2d");
-    if (sctx) {
-      sctx.drawImage(canvas, 0, 0, 4, 4);
-      const px = Array.from(sctx.getImageData(0, 0, 4, 4).data);
-      const now = performance.now();
-      if (!force && lastPatchRef.current && now - lastUploadAtRef.current < 5000) {
-        let diff = 0;
-        for (let i = 0; i < px.length; i++) diff += Math.abs(px[i] - lastPatchRef.current[i]);
-        const similarity = 1 - diff / (px.length * 255);
-        if (similarity >= 0.96) return;
+  const captureAndUpload = useCallback(async (force = false): Promise<CapturedFrameInfo | null> => {
+    if (inFlightRef.current) {
+      const prev = await inFlightRef.current;
+      if (!force || performance.now() - lastUploadAtRef.current < 400) {
+        return prev;
       }
-      lastPatchRef.current = px;
-      lastUploadAtRef.current = now;
     }
 
-    setFlash(true);
-    setTimeout(() => setFlash(false), 180);
+    const run = async (): Promise<CapturedFrameInfo | null> => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+        return latestFrameRef.current;
+      }
 
-    canvas.toBlob(
-      async (blob) => {
-        if (!blob) return;
-        try {
-          const res = await uploadMedia(blob, "frame.webp");
-          setSnappedKb(res.raw_kb);
-          onFrameUploaded(res.media_id, res.raw_kb);
-        } catch {
-          // Non-fatal in preview
+      const maxEdge = 1024;
+      const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+      const w = Math.max(1, Math.round(video.videoWidth * scale));
+      const h = Math.max(1, Math.round(video.videoHeight * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return latestFrameRef.current;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(video, 0, 0, w, h);
+
+      // 8x8 patch-diff dedupe & uninitialized/blank sensor warmup guard
+      const small = document.createElement("canvas");
+      small.width = 8;
+      small.height = 8;
+      const sctx = small.getContext("2d");
+      if (sctx) {
+        sctx.drawImage(canvas, 0, 0, 8, 8);
+        const px = Array.from(sctx.getImageData(0, 0, 8, 8).data);
+        const uninformative = isUninformativeFrame(px);
+        // Never upload unexposed/blank or split-bar sensor frames when we don't have to
+        if (uninformative && (!force || latestFrameRef.current !== null)) {
+          return latestFrameRef.current;
         }
-      },
-      "image/webp",
-      0.78
-    );
-  };
+        const now = performance.now();
+        if (!force && lastPatchRef.current && latestFrameRef.current && now - lastUploadAtRef.current < 4000) {
+          let diff = 0;
+          for (let i = 0; i < px.length; i++) diff += Math.abs(px[i] - lastPatchRef.current[i]);
+          const similarity = 1 - diff / (px.length * 255);
+          if (similarity >= 0.96) return latestFrameRef.current;
+        }
+        lastPatchRef.current = px;
+      }
 
+      setFlash(true);
+      window.setTimeout(() => setFlash(false), 180);
+
+      const blob = await canvasToBlob(canvas, "image/jpeg", 0.85);
+      if (!blob || blob.size < 256) return latestFrameRef.current;
+
+      const previewUrl = buildThumbnailDataUrl(canvas);
+      try {
+        const res = await uploadMedia(blob, "frame.jpg");
+        lastUploadAtRef.current = performance.now();
+        const info: CapturedFrameInfo = {
+          mediaId: res.media_id,
+          previewUrl,
+          kb: res.raw_kb,
+        };
+        latestFrameRef.current = info;
+        setLatestFrame(info);
+        onFrameUploadedRef.current(info);
+        return info;
+      } catch {
+        return latestFrameRef.current;
+      }
+    };
+
+    const promise = run().finally(() => {
+      if (inFlightRef.current === promise) {
+        inFlightRef.current = null;
+      }
+    });
+    inFlightRef.current = promise;
+    return promise;
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      captureFrame: (force = true) => captureAndUpload(force),
+    }),
+    [captureAndUpload]
+  );
+
+  // Depend ONLY on [active] so 60fps audioBands updates NEVER tear down & restart the webcam stream
   useEffect(() => {
     if (!active) {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      lastPatchRef.current = null;
+      lastUploadAtRef.current = 0;
+      latestFrameRef.current = null;
+      inFlightRef.current = null;
+      setLatestFrame(null);
+      setCamError(null);
       return;
     }
 
     let cancelled = false;
+    let warmupTimer: number | null = null;
+    let intervalId: number | null = null;
+    setCamError(null);
+    setLatestFrame(null);
+    lastPatchRef.current = null;
+    lastUploadAtRef.current = 0;
+    latestFrameRef.current = null;
+
     navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+      ?.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      })
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.onloadeddata = () => {
-            void captureAndUpload(true);
+        const video = videoRef.current;
+        if (video) {
+          let loopStarted = false;
+          const startCaptureLoop = () => {
+            if (cancelled || loopStarted) return;
+            loopStarted = true;
+            // Wait ~350ms for auto-exposure to settle, then poll until a valid non-blank frame lands
+            const tryWarmupSnap = (attempt: number) => {
+              if (cancelled || !activeRef.current) return;
+              void captureAndUpload(false).then((frame) => {
+                if (cancelled || !activeRef.current) return;
+                if (!frame && attempt < 6) {
+                  warmupTimer = window.setTimeout(() => tryWarmupSnap(attempt + 1), 250);
+                } else if (!frame) {
+                  void captureAndUpload(true);
+                }
+              });
+            };
+            warmupTimer = window.setTimeout(() => tryWarmupSnap(0), 350);
+
+            if (intervalId === null) {
+              intervalId = window.setInterval(() => {
+                if (!cancelled && activeRef.current) {
+                  void captureAndUpload(false);
+                }
+              }, 1200);
+            }
           };
+          video.onplaying = startCaptureLoop;
+          video.onloadeddata = startCaptureLoop;
+          video.srcObject = stream;
+          if (video.readyState >= 2) {
+            startCaptureLoop();
+          }
+          void video.play().catch(() => undefined);
         }
       })
       .catch(() => {
@@ -108,18 +254,23 @@ export function KairoVideoStage({
 
     return () => {
       cancelled = true;
+      if (warmupTimer !== null) window.clearTimeout(warmupTimer);
+      if (intervalId !== null) window.clearInterval(intervalId);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
     };
-  }, [active]);
+  }, [active, captureAndUpload]);
 
   if (!active) return null;
 
   return (
     <div
-      className="relative mb-3 w-[min(440px,calc(100vw-32px))] aspect-video overflow-hidden rounded-[18px] border border-white/12 bg-[#07080c]"
+      className="relative mb-3 w-[min(440px,calc(100vw-32px))] aspect-video overflow-hidden rounded-[18px] border border-white/15 bg-[#07080c]"
       style={{ boxShadow: "0 20px 50px -12px rgba(0,0,0,0.78)" }}
     >
       <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
@@ -167,10 +318,19 @@ export function KairoVideoStage({
         ))}
       </div>
 
-      {/* Bottom-right compression readout */}
-      <div className="font-mono-tabular absolute bottom-3 right-3 rounded-full bg-[#0f0f0f]/75 px-2.5 py-0.5 text-[10.5px] text-[#a6aab4]">
-        {snappedKb ? `Snapped · ~${snappedKb} KB WebP` : "Waiting for frame..."}
+      {/* Bottom-right live captured frame thumbnail + size readout */}
+      <div className="absolute bottom-3 right-3 flex items-center gap-2 rounded-full border border-white/10 bg-[#0f0f0f]/80 py-0.5 pl-1 pr-2.5">
+        {latestFrame && (
+          <img
+            src={latestFrame.previewUrl}
+            alt="Captured frame preview"
+            className="h-5 w-7 rounded-[4px] border border-white/20 object-cover"
+          />
+        )}
+        <span className="font-mono-tabular text-[10.5px] text-[#a6aab4]">
+          {latestFrame ? `Snapped · ~${latestFrame.kb} KB` : "Waiting for frame..."}
+        </span>
       </div>
     </div>
   );
-}
+});

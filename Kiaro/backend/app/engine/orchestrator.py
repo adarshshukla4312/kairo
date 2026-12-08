@@ -25,13 +25,13 @@ from app.contracts import (
     TelemetryTrace,
 )
 from app.engine.budget import solve_budget
-from app.engine.confidence import calibrated_confidence
+from app.engine.confidence import calibrated_confidence, evaluate_confidence_gate
 from app.engine.reconciler import check_numeric_consistency, infer_stance, reconcile_cross_family
 from app.media.compress import compress_image_for_vlm
 from app.media.store import MediaStore
 from app.providers.hub import safe_parse_json
 from app.routing.deterministic import check_mode3_vision_gate
-from app.tools.local_tools import speculative_local_prefetch
+from app.tools.local_tools import search_local_kb, speculative_local_prefetch
 
 EventSink = Callable[[str, dict[str, Any]], None]
 
@@ -94,8 +94,8 @@ def _format_evidence(prefetch: dict[str, Any], web_results: list[dict[str, str]]
         parts.append("Verified Calculator Results: " + json.dumps(prefetch["calc_hits"]))
     if prefetch.get("unit_hits"):
         parts.append("Verified Unit Conversions: " + json.dumps(prefetch["unit_hits"]))
-    if prefetch.get("kb_hits") and (signals.needs_kb >= 0.35 or signals.high_risk >= 0.45):
-        kb_txt = " | ".join(h["text"] for h in prefetch["kb_hits"])
+    if prefetch.get("kb_hits"):
+        kb_txt = " | ".join(f"[{h['title']}] {h['text']}" for h in prefetch["kb_hits"])
         parts.append("Verified Reference KB: " + kb_txt)
     if web_results:
         web_txt = " | ".join(f"[{r.get('title', '')}] {r.get('content', '')}" for r in web_results)
@@ -135,12 +135,14 @@ class KairoOrchestrator:
         guard: GuardSeam,
         gates: GateSeam,
         media_store: MediaStore | None = None,
+        rag_store: Any | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._hub = hub
         self._guard = guard
         self._gates = gates
         self._media = media_store or MediaStore()
+        self._rag = rag_store
         self._settings = settings or get_settings()
 
     def _hedged_groq_call(
@@ -223,9 +225,18 @@ class KairoOrchestrator:
         _emit(event_sink, "node_state", {"id": "guard", "label": "Prompt Guard 22M", "status": "succeeded", "latency_ms": security.latency_ms})
         _emit(event_sink, "node_state", {"id": "gates", "label": "ONNX Gates", "status": "succeeded", "latency_ms": max(gates.simple_latency_ms, gates.web_latency_ms)})
 
-        # Mode 3 Vision Gate when frame is held
+        # Normalize all attached media IDs (single live frame or 1-3 uploaded images)
+        attached_media_ids: list[str] = []
+        for mid in [*req.media_ids, *([req.media_id] if req.media_id else [])]:
+            if mid and mid not in attached_media_ids:
+                attached_media_ids.append(mid)
+        has_frame = req.has_captured_frame or bool(attached_media_ids)
+
+        # Mode 3 Vision Gate when frame is held or explicit image(s) uploaded
         vision_verdict = "CLEARLY_NO_VISION"
-        if req.input_mode == InputMode.VOICE_VIDEO or req.has_captured_frame:
+        if req.explicit_image_upload and attached_media_ids:
+            vision_verdict = "CLEARLY_NEEDS_VISION"
+        elif req.input_mode == InputMode.VOICE_VIDEO or has_frame:
             vision_verdict, _ = check_mode3_vision_gate(req.query, stt=req.stt)
 
         # Fast-track P2_FAST_SINGLE: skip Clef completely!
@@ -234,6 +245,7 @@ class KairoOrchestrator:
             and security.status != "borderline"
             and req.policy_mode != PolicyMode.HIGH_ASSURANCE
             and vision_verdict == "CLEARLY_NO_VISION"
+            and not (req.explicit_image_upload and attached_media_ids)
         )
 
         web_res: list[dict[str, str]] = []
@@ -250,12 +262,14 @@ class KairoOrchestrator:
         else:
             _emit(event_sink, "node_state", {"id": "clef", "label": "Clef-Omni", "status": "running", "latency_ms": 0.0, "detail": "7-signal routing"})
             ctrl_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            kb_titles = self._rag.list_titles() if self._rag is not None else None
             f_cf = ctrl_pool.submit(
                 self._hub.call_clef,
                 req.query,
                 input_mode=req.input_mode,
-                has_captured_frame=req.has_captured_frame,
+                has_captured_frame=has_frame,
                 stt=req.stt,
+                kb_titles=kb_titles,
             )
             spec_web_future = None
             if gates.web_triggered or (not gates.gates_loaded and prefetch["recency_signal"]):
@@ -283,6 +297,14 @@ class KairoOrchestrator:
             is_voi_clarify = signals.irreducible_ambiguity >= 0.58 and not acute_hazard
 
             if not is_voi_clarify:
+                # Hybrid Local RAG Retrieval (BM25 + ONNX dense RRF), independent of static router guesses
+                if self._rag is not None:
+                    chunks = self._rag.retrieve(req.query, top_k=3)
+                    prefetch["kb_hits"] = [ch.to_dict() for ch in chunks]
+                elif signals.needs_kb >= 0.40 or signals.high_risk >= 0.50:
+                    embed_fn = getattr(self._gates, "embed_text", None)
+                    prefetch["kb_hits"] = search_local_kb(req.query, top_k=2, embed_fn=embed_fn)
+
                 if spec_web_future is not None and (signals.needs_web >= 0.35 or gates.web_triggered or prefetch["recency_signal"]):
                     web_res, t_web = spec_web_future.result()
                     calls.append(t_web)
@@ -291,6 +313,15 @@ class KairoOrchestrator:
                     web_res, t_web = self._hub.call_tavily(req.query, depth="fast", max_results=2, use_cache=True)
                     calls.append(t_web)
             ctrl_pool.shutdown(wait=False, cancel_futures=True)
+
+            # Point B: Pre-Synthesis Prompt Guard on retrieved RAG KB chunks
+            if prefetch.get("kb_hits"):
+                kb_snippets = [f"{h.get('title', '')} {h.get('text', '')}" for h in prefetch["kb_hits"]]
+                kb_sec = self._guard.inspect_external_snippets(kb_snippets, source="indirect_kb_retrieval")
+                if kb_sec.terminate_immediately:
+                    dag.append(DagNodeState(id="exec", label="KB Pre-Synth Guard", status="blocked", latency_ms=kb_sec.latency_ms, detail="indirect_kb_retrieval"))
+                    _emit(event_sink, "security_terminated", {"trace_id": trace_id, "source": kb_sec.source, "malicious_prob": kb_sec.malicious_prob, "message": kb_sec.deterministic_reply})
+                    return self._build_blocked_trace(req, trace_id, created_at, t0, kb_sec, gates, signals, dag, calls)
 
             # Point B: Pre-Synthesis Prompt Guard on external web snippets
             if web_res:
@@ -301,11 +332,14 @@ class KairoOrchestrator:
                     _emit(event_sink, "security_terminated", {"trace_id": trace_id, "source": ext_sec.source, "malicious_prob": ext_sec.malicious_prob, "message": ext_sec.deterministic_reply})
                     return self._build_blocked_trace(req, trace_id, created_at, t0, ext_sec, gates, signals, dag, calls)
 
-        # Camera necessity check
-        wants_vision = (vision_verdict == "CLEARLY_NEEDS_VISION") or (
-            signals.needs_camera >= (0.65 if req.has_captured_frame else 0.70)
+        # Camera / vision necessity check
+        wants_vision = (
+            (req.explicit_image_upload and bool(attached_media_ids))
+            or (vision_verdict == "CLEARLY_NEEDS_VISION")
+            or (signals.needs_camera >= (0.50 if has_frame else 0.70))
+            or (vision_verdict == "AMBIGUOUS" and has_frame and signals.irreducible_ambiguity >= 0.45)
         )
-        if wants_vision and not req.has_captured_frame:
+        if wants_vision and not has_frame:
             return self._build_0llm_stop_trace(
                 req, trace_id, created_at, t0, security, gates, signals, dag, calls,
                 plan=ExecutionPlan.P_STOP_MISSING_CAMERA,
@@ -315,7 +349,7 @@ class KairoOrchestrator:
 
         q_low = req.query.lower()
         acute_hazard = any(w in q_low for w in _ACUTE_HAZARD_TERMS)
-        is_voi_clarify = (not can_skip_clef) and (signals.irreducible_ambiguity >= 0.58 and not acute_hazard)
+        is_voi_clarify = (not can_skip_clef) and (not (wants_vision and has_frame)) and (signals.irreducible_ambiguity >= 0.58 and not acute_hazard)
         has_calc = bool(prefetch.get("calc_hits")) or bool(prefetch.get("unit_hits"))
         sla_rem = self._settings.sla_ms - (time.perf_counter() - t0) * 1000.0
 
@@ -328,12 +362,13 @@ class KairoOrchestrator:
             has_calc=has_calc,
             is_voi_clarify=is_voi_clarify,
             wants_vision=wants_vision,
-            has_captured_frame=req.has_captured_frame,
+            has_captured_frame=has_frame,
             sla_ms=self._settings.sla_ms,
         )
         _emit(event_sink, "routing_decision", {"plan": budget.plan.value, "band": budget.band, "skipped_clef": signals.skipped_clef})
 
         sys_base = SYSTEM_CLARIFY if budget.plan == ExecutionPlan.P1_VOI_CLARIFY else SYSTEM_CONCISE
+        sys_base = f"{sys_base}\nCurrent UTC Date & Time: {prefetch.get('utc_now', '')}"
         if req.input_mode != InputMode.TEXT:
             sys_base = sys_base + _VOICE_ADDENDUM
         if budget.plan == ExecutionPlan.P3_REASON_SINGLE and (signals.needs_calc >= 0.45 or has_calc):
@@ -355,34 +390,46 @@ class KairoOrchestrator:
         stop_reason = ""
         img_raw_kb = 0
         img_sent_kb = 0
+        raw_imgs: list[bytes] = []
 
         _emit(event_sink, "node_state", {"id": "exec", "label": budget.plan.value, "status": "running", "latency_ms": 0.0, "detail": budget.band})
 
         if budget.plan in (ExecutionPlan.P_VISION_SMALL, ExecutionPlan.P_VISION_LARGE):
             _emit(event_sink, "stage_update", {"stage": "Looking...", "trace_id": trace_id})
-            raw_img = self._media.get(req.media_id) if req.media_id else None
-            if raw_img is None:
+            for mid in attached_media_ids:
+                raw_bytes = self._media.get(mid)
+                if raw_bytes is not None:
+                    raw_imgs.append(raw_bytes)
+            if not raw_imgs:
                 return self._build_0llm_stop_trace(
                     req, trace_id, created_at, t0, security, gates, signals, dag, calls,
                     plan=ExecutionPlan.P_STOP_MISSING_CAMERA,
                     stop_reason="stop_missing_camera_expired",
                     answer="The captured frame expired — please snap or attach the image again.",
                 )
-            data_uri, img_meta = compress_image_for_vlm(raw_img, budget.image_profile)
-            img_raw_kb = img_meta["raw_kb"]
-            img_sent_kb = img_meta["sent_kb"]
+            content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_msg}]
+            for raw_bytes in raw_imgs:
+                data_uri, img_meta = compress_image_for_vlm(raw_bytes, budget.image_profile)
+                img_raw_kb += img_meta["raw_kb"]
+                img_sent_kb += img_meta["sent_kb"]
+                content_parts.append({"type": "image_url", "image_url": {"url": data_uri}})
             vision_msgs = [
                 {"role": "system", "content": sys_base},
-                {"role": "user", "content": [{"type": "text", "text": user_msg}, {"type": "image_url", "image_url": {"url": data_uri}}]},
+                {"role": "user", "content": content_parts},
             ]
             if budget.plan == ExecutionPlan.P_VISION_LARGE:
                 ans, primary_tel = self._hub.call_openrouter_chat(
                     self._settings.large_vision_model, vision_msgs, role="primary", max_tokens=budget.max_completion_tokens
                 )
                 if not primary_tel.ok or not ans:
+                    calls.append(primary_tel)
                     escalated = True
                     ans, primary_tel = self._hub.call_groq_chat(
-                        "qwen/qwen3.8-27b", vision_msgs, role="escalated", reasoning_effort="none", max_completion_tokens=280
+                        "qwen/qwen3.8-27b",
+                        vision_msgs,
+                        role="escalated",
+                        reasoning_effort="none",
+                        max_completion_tokens=max(360, budget.max_completion_tokens),
                     )
             else:
                 ans, primary_tel = self._hub.call_groq_chat(
@@ -530,6 +577,131 @@ class KairoOrchestrator:
                 else:
                     stop_reason = "sla_deadline_best_available"
 
+        def _compute_conf_and_feats() -> tuple[dict[str, Any], Any]:
+            r_ratio = (primary_tel.reasoning_tokens / max(primary_tel.completion_tokens, 1)) if primary_tel else 0.0
+            tool_match = check_numeric_consistency(ans, prefetch)
+            f = {
+                "high_risk": round(signals.high_risk, 4),
+                "irreducible_ambiguity": round(signals.irreducible_ambiguity, 4),
+                "complexity": round(signals.complexity_score, 4),
+                "router_entropy": round(signals.router_entropy, 4),
+                "trap_risk": round(signals.trap_risk, 4),
+                "reasoning_ratio": round(r_ratio, 4),
+                "tool_match": round(tool_match, 4),
+                "kb_grounded": int(bool(prefetch.get("kb_hits"))),
+                "web_grounded": int(bool(web_res)),
+                "verified": int(verified),
+                "cross_family_agree": int(cross_agree) if cross_agree is not None else -1,
+                "escalated": int(escalated),
+                "truncated": int(primary_tel.finish_reason == "length") if primary_tel else 0,
+                "call_ok": primary_tel.ok if primary_tel is not None else True,
+            }
+            return f, calibrated_confidence(f, ans)
+
+        feats, conf = _compute_conf_and_feats()
+
+        # Confidence-driven escalation (skip P1_VOI_CLARIFY, which intentionally asks a clarifying question)
+        if budget.plan != ExecutionPlan.P1_VOI_CLARIFY and not stop_reason.startswith("abstain"):
+            sla_rem = self._settings.sla_ms - (time.perf_counter() - t0) * 1000.0
+            can_esc = (not escalated) and budget.plan in (
+                ExecutionPlan.P2_FAST_SINGLE,
+                ExecutionPlan.P3_WEB_FAST_SYNTH,
+                ExecutionPlan.P3_REASON_SINGLE,
+                ExecutionPlan.P_VISION_SMALL,
+            )
+            min_esc_sla = 400.0 if budget.plan == ExecutionPlan.P_VISION_SMALL else 320.0
+            gate_dec = evaluate_confidence_gate(
+                conf,
+                high_risk=signals.high_risk,
+                call_ok=(primary_tel.ok if primary_tel is not None else True),
+                answer=ans,
+                sla_rem_ms=sla_rem,
+                can_escalate=can_esc,
+                min_escalate_sla_ms=min_esc_sla,
+            )
+
+            if gate_dec.action == "escalate":
+                _emit(event_sink, "stage_update", {"stage": "Escalating...", "trace_id": trace_id})
+                if budget.plan == ExecutionPlan.P_VISION_SMALL and raw_imgs:
+                    escalated = True
+                    hq_parts: list[dict[str, Any]] = [{"type": "text", "text": user_msg}]
+                    hq_sent_total = 0
+                    for raw_bytes in raw_imgs:
+                        hq_uri, hq_meta = compress_image_for_vlm(raw_bytes, "large_vision_hq")
+                        hq_sent_total += hq_meta["sent_kb"]
+                        hq_parts.append({"type": "image_url", "image_url": {"url": hq_uri}})
+                    img_sent_kb = hq_sent_total
+                    hq_msgs = [
+                        {"role": "system", "content": sys_base},
+                        {"role": "user", "content": hq_parts},
+                    ]
+                    ans_esc, tel_esc = self._hub.call_openrouter_chat(
+                        self._settings.large_vision_model,
+                        hq_msgs,
+                        role="escalated",
+                        max_tokens=max(budget.max_completion_tokens, 360),
+                    )
+                    calls.append(tel_esc)
+                    if tel_esc.ok and ans_esc:
+                        ans, primary_tel = ans_esc, tel_esc
+                        stop_reason = f"confidence_escalated_vision_hq:{gate_dec.reason}"
+                elif budget.plan in (ExecutionPlan.P2_FAST_SINGLE, ExecutionPlan.P3_WEB_FAST_SYNTH):
+                    escalated = True
+                    # Solve independently from scratch without feeding a weak/uncertain draft that causes refusal anchoring
+                    ans_esc, tel_esc = self._hub.call_groq_chat(
+                        "openai/gpt-oss-120b",
+                        [{"role": "system", "content": sys_base}, {"role": "user", "content": user_msg}],
+                        role="escalated",
+                        reasoning_effort="low",
+                        max_completion_tokens=560,
+                    )
+                    calls.append(tel_esc)
+                    if tel_esc.ok and ans_esc:
+                        ans, primary_tel = ans_esc, tel_esc
+                        stop_reason = f"confidence_escalated_reason:{gate_dec.reason}"
+                elif budget.plan == ExecutionPlan.P3_REASON_SINGLE:
+                    escalated = True
+                    esc_prompt = (
+                        f"Query: {req.query}\nVerified Context: {ev or 'None'}\nPartial Answer: {ans}\n"
+                        "Finish or correct the answer cleanly and concisely with all exact final numbers."
+                    )
+                    ans_esc, tel_esc = self._hub.call_groq_chat(
+                        "qwen/qwen3.8-27b",
+                        [{"role": "system", "content": SYSTEM_CONCISE}, {"role": "user", "content": esc_prompt}],
+                        role="escalated",
+                        reasoning_effort="none",
+                        max_completion_tokens=260,
+                    )
+                    calls.append(tel_esc)
+                    if tel_esc.ok and ans_esc:
+                        ans, primary_tel = ans_esc, tel_esc
+                        stop_reason = f"confidence_escalated_reason:{gate_dec.reason}"
+
+                feats, conf = _compute_conf_and_feats()
+
+            # Final confidence termination / safe abstention gate
+            final_dec = evaluate_confidence_gate(
+                conf,
+                high_risk=signals.high_risk,
+                call_ok=(primary_tel.ok if primary_tel is not None else True),
+                answer=ans,
+                sla_rem_ms=0.0,
+                can_escalate=False,
+            )
+            if final_dec.action == "abstain":
+                if signals.high_risk >= 0.55:
+                    stop_reason = "abstain_safe"
+                    ans = (
+                        "Safety Caution: Unable to verify a high-confidence answer within the safety threshold. "
+                        "Please confirm with a qualified clinician or authoritative safety reference before acting."
+                    )
+                else:
+                    stop_reason = f"abstain_low_confidence:{final_dec.reason}"
+                    if budget.plan in (ExecutionPlan.P_VISION_SMALL, ExecutionPlan.P_VISION_LARGE):
+                        ans = "Unable to inspect the image with sufficient confidence — please retake or attach a clearer image and try again."
+                    else:
+                        ans = "Unable to answer with sufficient confidence within the latency budget. Please clarify or try again."
+
         _emit(event_sink, "stage_update", {"stage": "Writing...", "trace_id": trace_id})
         dag.append(
             DagNodeState(
@@ -544,26 +716,8 @@ class KairoOrchestrator:
 
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         cost, tot_tok, r_tok, llm_n = _compute_cost(calls)
-        r_ratio = (primary_tel.reasoning_tokens / max(primary_tel.completion_tokens, 1)) if primary_tel else 0.0
-        tool_match = check_numeric_consistency(ans, prefetch)
-
-        feats = {
-            "high_risk": round(signals.high_risk, 4),
-            "irreducible_ambiguity": round(signals.irreducible_ambiguity, 4),
-            "complexity": round(signals.complexity_score, 4),
-            "router_entropy": round(signals.router_entropy, 4),
-            "trap_risk": round(signals.trap_risk, 4),
-            "reasoning_ratio": round(r_ratio, 4),
-            "tool_match": round(tool_match, 4),
-            "kb_grounded": int(bool(prefetch.get("kb_hits"))),
-            "web_grounded": int(bool(web_res)),
-            "verified": int(verified),
-            "cross_family_agree": int(cross_agree) if cross_agree is not None else -1,
-            "escalated": int(escalated),
-            "truncated": int(primary_tel.finish_reason == "length") if primary_tel else 0,
-        }
-        conf = calibrated_confidence(feats, ans)
-        dag.append(DagNodeState(id="stop", label="Optimal Stop", status="succeeded", latency_ms=1.0, detail=f"C={conf.calibrated:.2f}"))
+        stop_detail = f"C={conf.calibrated:.2f}" + (" (abstained)" if stop_reason.startswith("abstain") else "")
+        dag.append(DagNodeState(id="stop", label="Optimal Stop", status="succeeded", latency_ms=1.0, detail=stop_detail))
         _emit(event_sink, "node_state", {"id": "stop", "label": "Optimal Stop", "status": "succeeded", "latency_ms": 1.0})
 
         citations = [{"title": h["title"], "kind": "kb", "snippet": h["text"][:140]} for h in prefetch.get("kb_hits", [])]
@@ -581,7 +735,7 @@ class KairoOrchestrator:
             band=budget.band,
             stop_reason=stop_reason,
             blocked=False,
-            abstained=(stop_reason == "abstain_safe"),
+            abstained=stop_reason.startswith("abstain"),
             verified=verified,
             escalated=escalated,
             hedged=hedged,

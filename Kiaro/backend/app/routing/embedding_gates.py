@@ -60,6 +60,19 @@ class OnnxCosineGate:
             self._load_error = f"{type(exc).__name__}: {exc}"
             return False
 
+    def embed(self, text: str) -> np.ndarray | None:
+        """Return L2-normalized 384-d BGE-small embedding from the local ONNX session."""
+        if not self._ensure_loaded():
+            return None
+        assert self._sess is not None and self._tok is not None
+        enc = self._tok.encode(text, add_special_tokens=True)
+        input_ids = np.array([enc.ids], dtype=np.int64)
+        attention_mask = np.ones_like(input_ids, dtype=np.int64)
+        emb, _ = self._sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})
+        vec = emb[0].astype(np.float32)
+        norm = float(np.linalg.norm(vec))
+        return vec / max(norm, 1e-9)
+
     def predict_positive_prob(self, text: str) -> tuple[float, float]:
         """Return (positive_class_prob, latency_ms)."""
         if not self._ensure_loaded():
@@ -96,6 +109,9 @@ class LocalGateBundle:
 
     def is_loaded(self) -> bool:
         return self._simple.is_available() and self._web.is_available()
+
+    def embed_text(self, text: str) -> np.ndarray | None:
+        return self._simple.embed(text)
 
     def warmup(self) -> bool:
         s_ok = self._simple.is_available()

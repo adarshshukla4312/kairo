@@ -7,7 +7,7 @@ import uuid
 
 
 class MediaStore:
-    def __init__(self, ttl_seconds: float = 120.0) -> None:
+    def __init__(self, ttl_seconds: float = 600.0) -> None:
         self._ttl = ttl_seconds
         self._lock = threading.Lock()
         self._items: dict[str, tuple[bytes, float]] = {}

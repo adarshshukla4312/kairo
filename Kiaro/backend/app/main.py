@@ -13,6 +13,7 @@ from app.config import Settings, get_settings
 from app.engine.orchestrator import KairoOrchestrator
 from app.media.store import MediaStore
 from app.providers.hub import GroqPromptGuard, ProviderHub
+from app.rag.store import LocalRAGStore
 from app.routing.embedding_gates import LocalGateBundle, OnnxCosineGate
 from app.security.prompt_guard import CompositePromptGuard, LocalOnnxPromptGuard22M
 from app.telemetry.store import TraceStore
@@ -25,6 +26,7 @@ def create_app(
     baselines: BaselineRunner | None = None,
     trace_store: TraceStore | None = None,
     media_store: MediaStore | None = None,
+    rag_store: LocalRAGStore | None = None,
     hub: Any = None,
     gates: Any = None,
 ) -> FastAPI:
@@ -54,19 +56,29 @@ def create_app(
         borderline_threshold=cfg.prompt_guard_borderline_threshold,
     )
 
+    rag = rag_store or LocalRAGStore(cfg.rag_db_path, embed_fn=getattr(gate_bundle, "embed_text", None))
+
     orch = orchestrator or KairoOrchestrator(
         hub=provider_hub,
         guard=guard,
         gates=gate_bundle,
         media_store=media,
+        rag_store=rag,
         settings=cfg,
     )
-    base_runner = baselines or BaselineRunner(hub=provider_hub, guard=guard, sla_ms=cfg.sla_ms)
+    base_runner = baselines or BaselineRunner(
+        hub=provider_hub,
+        guard=guard,
+        sla_ms=cfg.sla_ms,
+        compare_large_model=cfg.compare_large_model,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if hasattr(gate_bundle, "warmup"):
             gate_bundle.warmup()
+        if local_pg.is_available():
+            local_pg.score_text("hello")
         yield
 
     app = FastAPI(title="KAIRO (SNH-AI-02) Engine", version="4.0.0", lifespan=lifespan)
@@ -89,6 +101,7 @@ def create_app(
             baselines=base_runner,
             trace_store=store,
             media_store=media,
+            rag_store=rag,
             hub=provider_hub,
             gates=gate_bundle,
             settings=cfg,

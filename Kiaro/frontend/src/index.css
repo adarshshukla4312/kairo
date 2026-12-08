@@ -1,5 +1,21 @@
 @import "tailwindcss";
 
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface-panel);
+  --color-card-foreground: var(--ink);
+  --color-muted: var(--surface-card-elevated);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--hairline);
+  --color-primary: var(--primary-ink);
+  --color-primary-foreground: var(--on-primary);
+  --color-destructive: var(--semantic-error);
+  --color-ring: var(--primary-ink);
+  --font-sans: "Geist", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 :root {
   --primary: #0007cd;
   --primary-hover: #1422e8;
@@ -142,4 +158,24 @@ body,
 
 .animate-collapsible-up {
   animation: collapsible-up 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Smooth optical feathering so scrolled chat content melts into the dock instead of clipping sharply */
+.chat-scroll-fade {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 26px,
+    #000 calc(100% - 148px),
+    rgba(0, 0, 0, 0.45) calc(100% - 92px),
+    transparent calc(100% - 28px)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 26px,
+    #000 calc(100% - 148px),
+    rgba(0, 0, 0, 0.45) calc(100% - 92px),
+    transparent calc(100% - 28px)
+  );
 }

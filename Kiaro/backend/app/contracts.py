@@ -128,6 +128,10 @@ class ConfidenceBreakdown(BaseModel):
     raw_heuristic: float
     threshold: float
     factors: dict[str, float] = Field(default_factory=dict)
+    logit_z: float | None = None
+    bias: float | None = None
+    contributions: dict[str, float] = Field(default_factory=dict)
+    penalties: dict[str, float] = Field(default_factory=dict)
 
 
 class CallTelemetry(BaseModel):
@@ -169,7 +173,9 @@ class InferRequest(BaseModel):
     input_mode: InputMode = InputMode.TEXT
     policy_mode: PolicyMode = PolicyMode.AUTO
     media_id: str | None = None
+    media_ids: list[str] = Field(default_factory=list)
     has_captured_frame: bool = False
+    explicit_image_upload: bool = False
     stt: STTTelemetry | None = None
     force_cross_provider_verify: bool = False
 
@@ -216,7 +222,7 @@ class TelemetryTrace(BaseModel):
 
 class CompareRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=6000)
-    baseline: Literal["FIXED_SMALL", "FIXED_LARGE_SERIAL", "OLD_SERIAL_KAIRO"] = "FIXED_LARGE_SERIAL"
+    baseline: Literal["FIXED_SMALL", "FIXED_LARGE_DIRECT", "FIXED_LARGE_SERIAL", "OLD_SERIAL_KAIRO"] = "FIXED_LARGE_DIRECT"
     policy_mode: PolicyMode = PolicyMode.AUTO
 
 
@@ -234,6 +240,7 @@ class BaselineResult(BaseModel):
     escalated: bool
     stop_reason: str
     calls: list[CallTelemetry] = Field(default_factory=list)
+    trace: TelemetryTrace | None = None
 
 
 class CompareResponse(BaseModel):
@@ -244,3 +251,22 @@ class CompareResponse(BaseModel):
     latency_saved_pct: float
     cost_saved_pct: float
     tokens_delta: int
+
+
+class CompareAllRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=6000)
+    policy_mode: PolicyMode = PolicyMode.AUTO
+
+
+class CompareBaselineEntry(BaseModel):
+    baseline: BaselineResult
+    latency_delta_ms: float
+    latency_saved_pct: float
+    cost_saved_pct: float
+    tokens_delta: int
+
+
+class CompareAllResponse(BaseModel):
+    query: str
+    kairo: TelemetryTrace
+    baselines: list[CompareBaselineEntry]

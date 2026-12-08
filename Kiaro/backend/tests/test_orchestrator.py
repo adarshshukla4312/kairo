@@ -353,3 +353,112 @@ def test_calibrated_confidence_and_baseline_runner() -> None:
     assert b_res.verified is True
     assert b_res.policy_mode if hasattr(b_res, "policy_mode") else True
     assert PolicyMode.AUTO.value == "auto"
+
+
+def test_confidence_escalation_fast_path_and_vision_hq() -> None:
+    # 1. P2_FAST_SINGLE uncertain reply triggers escalation to openai/gpt-oss-120b
+    hub_fast = FakeProviderHub(
+        groq_replies={
+            "qwen/qwen3.8-27b:primary": ("I'm not sure about that.", "stop"),
+            "openai/gpt-oss-120b:escalated": ("The capital of Japan is Tokyo.", "stop"),
+        }
+    )
+    orch_fast = KairoOrchestrator(
+        hub=hub_fast,
+        guard=FakePromptGuard(),
+        gates=FakeGateBundle(EmbeddingGateScores(p_simple=0.95, simple_passed=True, gates_loaded=True)),
+    )
+    t_fast = orch_fast.run(InferRequest(query="What is the capital of Japan?"))
+    assert t_fast.plan == ExecutionPlan.P2_FAST_SINGLE
+    assert t_fast.escalated is True
+    assert t_fast.abstained is False
+    assert t_fast.stop_reason.startswith("confidence_escalated_reason")
+    assert "Tokyo" in t_fast.answer
+
+    # 2. P_VISION_SMALL uncertain reply ("I can't see...") escalates to OpenRouter large_vision_hq
+    img = Image.new("RGB", (1200, 900), color=(20, 40, 180))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    store = MediaStore()
+    mid = store.put(buf.getvalue())
+
+    hub_vis = FakeProviderHub(
+        signals=ControlPlaneSignals(needs_camera=0.92, vision_route="small_vision", complexity_score=0.3),
+        groq_replies={"qwen/qwen3.8-27b:primary": ("I can't see any bottle in the image you provided.", "stop")},
+        openrouter_reply="It is a cobalt blue water bottle.",
+    )
+    orch_vis = KairoOrchestrator(
+        hub=hub_vis,
+        guard=FakePromptGuard(),
+        gates=FakeGateBundle(EmbeddingGateScores(gates_loaded=True)),
+        media_store=store,
+    )
+    t_vis = orch_vis.run(
+        InferRequest(query="What is the color of this bottle?", input_mode=InputMode.VOICE_VIDEO, media_id=mid, has_captured_frame=True)
+    )
+    assert t_vis.plan == ExecutionPlan.P_VISION_SMALL
+    assert t_vis.escalated is True
+    assert t_vis.abstained is False
+    assert t_vis.stop_reason.startswith("confidence_escalated_vision_hq")
+    assert len(hub_vis.openrouter_calls) == 1
+    assert "blue" in t_vis.answer.lower()
+
+
+def test_confidence_termination_abstains_when_unrecoverable() -> None:
+    # Both primary and escalated calls return empty/uncertain -> safe abstention
+    hub_fail = FakeProviderHub(
+        groq_replies={
+            "qwen/qwen3.8-27b:primary": ("", "stop"),
+            "openai/gpt-oss-120b:escalated": ("", "stop"),
+        }
+    )
+    orch = KairoOrchestrator(
+        hub=hub_fail,
+        guard=FakePromptGuard(),
+        gates=FakeGateBundle(EmbeddingGateScores(p_simple=0.95, simple_passed=True, gates_loaded=True)),
+    )
+    trace = orch.run(InferRequest(query="Explain this obscure symbol"))
+    assert trace.escalated is True
+    assert trace.abstained is True
+    assert trace.stop_reason.startswith("abstain_low_confidence")
+    assert "sufficient confidence" in trace.answer.lower()
+    assert trace.confidence.logit_z is not None
+    assert trace.confidence.bias is not None
+    assert "empty_answer" in trace.confidence.penalties
+
+
+def test_explicit_image_upload_always_routes_to_vision_even_on_ambiguous_prompt() -> None:
+    img = Image.new("RGB", (800, 600), color=(220, 40, 40))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    store = MediaStore()
+    mid1 = store.put(buf.getvalue())
+    mid2 = store.put(buf.getvalue())
+
+    hub = FakeProviderHub(
+        signals=ControlPlaneSignals(irreducible_ambiguity=0.92, needs_camera=0.1, vision_route="small_vision", complexity_score=0.2),
+        groq_replies={"qwen/qwen3.8-27b:primary": ("I see two red panels in the uploaded images.", "stop")},
+    )
+    orch = KairoOrchestrator(
+        hub=hub,
+        guard=FakePromptGuard(),
+        gates=FakeGateBundle(EmbeddingGateScores(p_simple=0.9, simple_passed=True, gates_loaded=True)),
+        media_store=store,
+    )
+    trace = orch.run(
+        InferRequest(
+            query="Explain this",
+            input_mode=InputMode.TEXT,
+            media_id=mid1,
+            media_ids=[mid1, mid2],
+            has_captured_frame=True,
+            explicit_image_upload=True,
+        )
+    )
+    assert trace.plan == ExecutionPlan.P_VISION_SMALL
+    assert trace.image_sent_kb > 0
+    assert len(hub.groq_calls) == 1
+    user_content = hub.groq_calls[0]["messages"][1]["content"]
+    assert isinstance(user_content, list)
+    image_parts = [p for p in user_content if p.get("type") == "image_url"]
+    assert len(image_parts) == 2

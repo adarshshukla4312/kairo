@@ -1,21 +1,27 @@
-import { Component, type ReactNode, useRef, useState } from "react";
-import { streamInfer } from "./api/client";
+import { Component, type ReactNode, useCallback, useRef, useState } from "react";
+import { ArrowUp } from "@phosphor-icons/react";
+import { streamInfer, uploadMedia } from "./api/client";
 import { BenchmarksView } from "./components/control-room/BenchmarksView";
 import { CompareView } from "./components/control-room/CompareView";
 import {
   ConversationStream,
   PROMPT_SUGGESTIONS,
   type ChatTurn,
+  type PromptSuggestionItem,
+  type PromptTier,
 } from "./components/control-room/ConversationStream";
 import { ExecutionDagSidebar } from "./components/control-room/ExecutionDagSidebar";
+import { QueryExamplesRail } from "./components/control-room/QueryExamplesRail";
 import { TopControlBar, type ControlRoomTab } from "./components/control-room/TopControlBar";
 import { TraceDrawer } from "./components/control-room/TraceDrawer";
-import { KairoChatDock } from "./components/kairo/KairoChatDock";
-import type {
-  InputMode,
-  STTTelemetry,
-  TelemetryTrace,
-} from "./types/kairo";
+import {
+  KairoChatDock,
+  type KairoChatDockHandle,
+  type KairoSubmitPayload,
+} from "./components/kairo/KairoChatDock";
+import { KairoOrb } from "./components/kairo/KairoOrb";
+import { GrainBackdrop } from "./components/ui/GrainBackdrop";
+import type { TelemetryTrace } from "./types/kairo";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
   state = { hasError: false, message: "" };
@@ -41,6 +47,12 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
   }
 }
 
+const TIER_ROUTE_SHORT: Record<string, string> = {
+  Easy: "Fast model",
+  Medium: "Web + LLM",
+  Hard: "RAG + Parallel verify",
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ControlRoomTab>("chat");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -48,18 +60,20 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [stageText, setStageText] = useState("Routing...");
   const [tracesOpen, setTracesOpen] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [activeTier, setActiveTier] = useState<PromptTier | null>(null);
+  const [railCollapsed, setRailCollapsed] = useState(false);
 
-  const handleSubmit = async (payload: {
-    query: string;
-    input_mode: InputMode;
-    media_id?: string | null;
-    has_captured_frame?: boolean;
-    stt?: STTTelemetry | null;
-  }) => {
+  const abortRef = useRef<AbortController | null>(null);
+  const dockRef = useRef<KairoChatDockHandle | null>(null);
+
+  const handleSubmit = async (payload: KairoSubmitPayload) => {
     if (isRunning) return;
     const turnId = Math.random().toString(36).slice(2);
-    setTurns((prev) => [...prev, { id: turnId, query: payload.query, pending: true }]);
+    setTurns((prev) => [
+      ...prev,
+      { id: turnId, query: payload.query, images: payload.images, pending: true },
+    ]);
     setStageText("Routing...");
     setIsRunning(true);
 
@@ -73,7 +87,9 @@ export default function App() {
           input_mode: payload.input_mode,
           policy_mode: "auto",
           media_id: payload.media_id,
+          media_ids: payload.media_ids,
           has_captured_frame: payload.has_captured_frame,
+          explicit_image_upload: payload.explicit_image_upload,
           stt: payload.stt,
         },
         {
@@ -104,8 +120,40 @@ export default function App() {
     setIsRunning(false);
   };
 
-  const handleInspectDag = (tr: TelemetryTrace) => {
+  const handleInspectDag = useCallback((tr: TelemetryTrace) => {
     setDagTrace((cur) => (cur?.trace_id === tr.trace_id ? null : tr));
+  }, []);
+
+  const handleRunPreset = async (item: PromptSuggestionItem) => {
+    if (isRunning) return;
+    setActiveTier(item.tier);
+    if (!item.sampleImageUrl) {
+      void handleSubmit({ query: item.query, input_mode: "text" });
+      return;
+    }
+    try {
+      const resp = await fetch(item.sampleImageUrl);
+      if (!resp.ok) throw new Error("Failed to load sample image");
+      const blob = await resp.blob();
+      const uploaded = await uploadMedia(blob, item.sampleImageName || "vision-sample.jpg");
+      void handleSubmit({
+        query: item.query,
+        input_mode: "text",
+        media_id: uploaded.media_id,
+        media_ids: [uploaded.media_id],
+        has_captured_frame: true,
+        explicit_image_upload: true,
+        images: [
+          {
+            previewUrl: item.sampleImageUrl,
+            kb: uploaded.raw_kb,
+            label: item.sampleImageName || "Sample image",
+          },
+        ],
+      });
+    } catch {
+      void handleSubmit({ query: item.query, input_mode: "text" });
+    }
   };
 
   const isEmpty = turns.length === 0;
@@ -114,59 +162,139 @@ export default function App() {
     .filter((tr): tr is TelemetryTrace => Boolean(tr))
     .reverse();
 
+  const bgDimClass = voiceActive
+    ? "pointer-events-none select-none blur-[5px] opacity-35 transition-all duration-200"
+    : "transition-all duration-200";
+
+  const dagBackdropBlurClass = dagTrace
+    ? "pointer-events-none select-none blur-[6px] scale-[0.992] opacity-55 transition-all duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transform-none"
+    : "transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]";
+
   return (
     <ErrorBoundary>
-      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0f0f0f] text-[#f5f6f8]">
-        <TopControlBar
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          onOpenTraces={() => setTracesOpen(true)}
-        />
+      <div className="relative flex h-[100dvh] flex-col overflow-hidden bg-[#0f0f0f] text-[#f5f6f8]">
+        <div className={`relative flex min-h-0 flex-1 flex-col ${dagBackdropBlurClass}`}>
+          <GrainBackdrop variant={activeTab === "chat" && isEmpty ? "home" : "workspace"} />
+
+          <div className={`relative z-10 ${bgDimClass}`}>
+          <TopControlBar
+            activeTab={activeTab}
+            onTabChange={(tab) => {
+              setActiveTab(tab);
+              setDagTrace(null);
+            }}
+            onOpenTraces={() => setTracesOpen(true)}
+          />
+        </div>
 
         {activeTab === "chat" && (
-          <main className="flex min-h-0 flex-1 overflow-hidden">
+          <main className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
+            {/* Floating Left Test-Queries Card: ONLY in active chat, hidden on home page */}
+            {!isEmpty && (
+              <div className={`flex shrink-0 ${bgDimClass}`}>
+                <QueryExamplesRail
+                  activeTier={activeTier}
+                  collapsed={railCollapsed}
+                  disabled={isRunning}
+                  onToggleCollapse={() => setRailCollapsed((c) => !c)}
+                  onSelectPreset={(item) => void handleRunPreset(item)}
+                />
+              </div>
+            )}
+
             {isEmpty ? (
-              /* Centered Composer-First Welcome (Zero Bento Card Grid) */
-              <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12">
-                <h1 className="mb-10 text-center text-[26px] font-medium tracking-[-0.03em] text-[#f5f6f8] sm:text-[28px]">
+              /* Centered Composer-First Welcome with Enlarged Wobbly Kairo Hero */
+              <div className="flex min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-10 pt-4">
+                {/* Full-size enlarged & wobbly Kairo centered above tagline & search box */}
+                <div
+                  className={`mb-4 flex items-center justify-center transition-all duration-250 ${
+                    voiceActive ? "pointer-events-none scale-90 opacity-0" : "opacity-100"
+                  }`}
+                >
+                  <KairoOrb
+                    mode="hero-home"
+                    positioning="inline"
+                    onClick={() => dockRef.current?.expandComposer()}
+                    onHoldStart={() => dockRef.current?.startVoice()}
+                    onHoldEnd={() => dockRef.current?.stopVoice(true)}
+                  />
+                </div>
+
+                <h1
+                  className={`mb-6 text-center text-[26px] font-medium tracking-[-0.03em] text-[#f5f6f8] sm:text-[28px] ${bgDimClass}`}
+                >
                   What can Kairo figure out?
                 </h1>
 
                 <div className="mb-2 w-full max-w-[540px]">
                   <KairoChatDock
+                    ref={dockRef}
                     isRunning={isRunning}
                     stageText={stageText}
+                    hideRestingOrb={true}
+                    onVoiceActiveChange={setVoiceActive}
                     onAbort={handleAbort}
                     onSubmit={(p) => void handleSubmit(p)}
                   />
                 </div>
 
-                <div className="mt-6 flex max-w-[580px] flex-wrap items-center justify-center gap-2">
+                {/* Hairline-divided 3-row interactive prompt list aligned to composer width */}
+                <div
+                  className={`mt-7 w-full max-w-[540px] divide-y divide-white/[0.07] border-y border-white/[0.07] ${bgDimClass}`}
+                >
                   {PROMPT_SUGGESTIONS.map((item) => (
                     <button
-                      key={item.label}
+                      key={item.tier}
                       type="button"
-                      onClick={() => void handleSubmit({ query: item.query, input_mode: "text" })}
-                      className="rounded-full border border-[#22252e] bg-[#141518] px-3 py-1.5 text-[12.5px] text-[#a6aab4] transition-colors hover:border-[#363b47] hover:text-[#f5f6f8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#638cff]"
+                      disabled={isRunning}
+                      onClick={() => {
+                        setActiveTier(item.tier);
+                        void handleSubmit({ query: item.query, input_mode: "text" });
+                      }}
+                      className="group flex w-full items-center justify-between gap-4 px-2 py-3 text-left transition-colors duration-150 hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#638cff] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {item.label}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline gap-2.5">
+                          <span className="w-[52px] shrink-0 text-[11.5px] font-medium text-[#828794] transition-colors duration-150 group-hover:text-[#638cff]">
+                            {item.tier}
+                          </span>
+                          <span className="truncate text-[13.5px] text-[#d6d9e0] transition-colors duration-150 group-hover:text-[#f5f6f8]">
+                            {item.query}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="font-mono-tabular hidden text-[11px] text-[#828794] transition-colors duration-150 group-hover:text-[#a6aab4] sm:inline">
+                          {TIER_ROUTE_SHORT[item.tier]}
+                        </span>
+                        <ArrowUp
+                          size={13}
+                          className="rotate-45 text-[#828794] transition-all duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px] group-hover:text-[#f5f6f8]"
+                        />
+                      </div>
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              /* Active Editorial Conversation Stream + Docked Composer */
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-8">
-                <ConversationStream
-                  turns={turns}
-                  selectedTraceId={dagTrace?.trace_id ?? null}
-                  onInspectDag={handleInspectDag}
-                />
+              /* Active Editorial Conversation Stream + Floating Dock with Feathered Fade */
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className={`flex min-h-0 flex-1 flex-col px-4 ${bgDimClass}`}>
+                  <ConversationStream
+                    turns={turns}
+                    selectedTraceId={dagTrace?.trace_id ?? null}
+                    onInspectDag={handleInspectDag}
+                  />
+                </div>
 
-                <div className="shrink-0 pt-2">
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#0f0f0f] via-[#0f0f0f]/80 to-transparent px-4 pb-6 pt-20">
                   <KairoChatDock
+                    ref={dockRef}
                     isRunning={isRunning}
                     stageText={stageText}
+                    hideRestingOrb={false}
+                    onVoiceActiveChange={setVoiceActive}
                     onAbort={handleAbort}
                     onSubmit={(p) => void handleSubmit(p)}
                   />
@@ -174,21 +302,29 @@ export default function App() {
               </div>
             )}
 
-            <ExecutionDagSidebar trace={dagTrace} onClose={() => setDagTrace(null)} />
           </main>
         )}
 
         {activeTab === "compare" && (
-          <main className="min-h-0 flex-1 overflow-y-auto">
-            <CompareView policyMode="auto" />
+          <main className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+              <CompareView
+                policyMode="auto"
+                selectedTraceId={dagTrace?.trace_id ?? null}
+                onInspectDag={handleInspectDag}
+              />
+            </div>
           </main>
         )}
 
         {activeTab === "benchmarks" && (
-          <main className="min-h-0 flex-1 overflow-y-auto">
+          <main className="relative z-10 min-h-0 flex-1 overflow-y-auto">
             <BenchmarksView />
           </main>
         )}
+        </div>
+
+        <ExecutionDagSidebar trace={dagTrace} onClose={() => setDagTrace(null)} />
 
         <TraceDrawer
           open={tracesOpen}

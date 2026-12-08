@@ -25,6 +25,8 @@ PROD_PRICE_PER_M: dict[str, tuple[float, float]] = {
     "meta-llama/llama-prompt-guard-2-22m": (0.02, 0.02),
     "deepseek/deepseek-v4.1-flash-1017": (0.02, 0.10),
     "deepseek/deepseek-v4-flash-vision-exp": (0.05, 0.20),
+    "openai/gpt-4.1": (2.00, 8.00),
+    "deepseek/deepseek-chat-v3-0324": (0.30, 0.88),
 }
 CLEF_EQUIV_USD = 0.00005
 TAVILY_EQUIV_USD = 0.004
@@ -319,12 +321,17 @@ class ProviderHub:
         input_mode: InputMode = InputMode.TEXT,
         has_captured_frame: bool = False,
         stt: STTTelemetry | None = None,
+        kb_titles: list[str] | None = None,
         timeout: float = 6.0,
     ) -> tuple[ControlPlaneSignals, CallTelemetry]:
         url = f"https://api.cloudflare.com/client/v4/accounts/{self._settings.cloudflare_account_id}/ai/run/@cf/cloudflare/clef-omni"
         headers = {"Authorization": f"Bearer {self._settings.cloudflare_api_token}", "Content-Type": "application/json"}
 
-        state_obj: dict[str, Any] = {"user_query": query, "input_mode": input_mode.value}
+        state_obj: dict[str, Any] = {
+            "user_query": query,
+            "input_mode": input_mode.value,
+            "has_captured_frame": has_captured_frame,
+        }
         if stt is not None:
             state_obj["stt_confidence_hint"] = (
                 "low" if stt.avg_logprob < -0.55 else ("medium" if stt.avg_logprob < -0.35 else "high")
@@ -337,7 +344,7 @@ class ProviderHub:
             },
             "irreducible_ambiguity": {
                 "type": "noul",
-                "instructions": "Is critical user-private info MISSING (such as child's weight/age, source currency, departure city, target server/path, laptop RAM/GPU, personal risk horizon) making it impossible to answer accurately without asking the user first?",
+                "instructions": "Is critical user-private info MISSING (such as child's weight/age, source currency, departure city, target server/path, laptop RAM/GPU, personal risk horizon) making it impossible to answer accurately without asking the user first? If has_captured_frame is true, deictic references ('this', 'that', 'it', 'what am I holding') refer to the attached image and are NOT missing info.",
             },
             "needs_calc": {
                 "type": "noul",
@@ -349,7 +356,11 @@ class ProviderHub:
             },
             "needs_kb": {
                 "type": "noul",
-                "instructions": "Does this require medical dosing/interaction guidelines, safety reference facts, or KAIRO/SpectoV/DefXV/campus ADA policies?",
+                "instructions": (
+                    f"Does this query relate to any document in the local knowledge base ({', '.join(kb_titles[:14])})?"
+                    if kb_titles
+                    else "Does this require medical dosing/interaction guidelines, safety reference facts, or local domain policies?"
+                ),
             },
             "trap_risk": {
                 "type": "noul",
@@ -549,7 +560,7 @@ class ProviderHub:
         *,
         role: str = "verifier",
         max_tokens: int = 160,
-        timeout: float = 6.0,
+        timeout: float = 10.0,
     ) -> tuple[str, CallTelemetry]:
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {

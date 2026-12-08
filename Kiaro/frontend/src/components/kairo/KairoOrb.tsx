@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 export type OrbMode =
+  | "hero-home"
   | "peek-collapsed"
   | "peek-expanded"
   | "ducked"
@@ -10,6 +11,7 @@ export type OrbMode =
 
 interface KairoOrbProps {
   mode: OrbMode;
+  positioning?: "dock" | "inline";
   typingGaze?: boolean;
   audioBands?: number[];
   trayOffsetPx?: number;
@@ -193,6 +195,7 @@ const FRAG_SRC = `
 
 export function KairoOrb({
   mode,
+  positioning = "dock",
   typingGaze = false,
   audioBands,
   trayOffsetPx = 0,
@@ -320,6 +323,7 @@ export function KairoOrb({
 
       const isPeeking = st.mode === "peek-collapsed" || st.mode === "peek-expanded" || st.mode === "ducked";
       const isListening = st.mode === "listening-voice" || st.mode === "listening-video";
+      const isHero = st.mode === "hero-home";
       const peekTarget = isPeeking ? 1.0 : 0.0;
       const listenTarget = isListening ? 1.0 : 0.0;
 
@@ -329,6 +333,12 @@ export function KairoOrb({
       const desiredActive =
         listenTarget > 0.5
           ? 1.0
+          : isHero
+          ? now < st.pulseUntil
+            ? 1.0
+            : st.hovered
+            ? 0.96
+            : 0.78
           : now < st.pulseUntil
           ? 0.85
           : st.hovered
@@ -381,7 +391,7 @@ export function KairoOrb({
       else if (bt >= 0.095 && bt < 0.18) blink = 1 - (bt - 0.095) / 0.085;
 
       if (!reduced && actorRef.current) {
-        const driftAmp = isListening || st.mode === "ducked" ? 0 : 1;
+        const driftAmp = isListening || st.mode === "ducked" ? 0 : isHero ? 1.35 : 1;
         actorRef.current.style.setProperty("--drift-x", `${(Math.sin(t * 0.72) * 3.0 * driftAmp).toFixed(2)}px`);
         actorRef.current.style.setProperty("--drift-y", `${(Math.cos(t * 1.05) * 3.8 * driftAmp).toFixed(2)}px`);
       }
@@ -422,7 +432,14 @@ export function KairoOrb({
   let actorOpacity = 1;
   let clipPeek = true;
 
-  if (mode === "peek-collapsed") {
+  if (mode === "hero-home") {
+    clipPeek = false;
+    containerStyle =
+      positioning === "inline"
+        ? { width: 188, height: 188, position: "relative", zIndex: 10 }
+        : { width: 188, height: 188, left: "50%", bottom: "calc(100% + 18px)", transform: "translateX(-50%)", zIndex: 10 };
+    actorTransform = "translateY(0px)";
+  } else if (mode === "peek-collapsed") {
     containerStyle = {
       width: 124,
       height: 124,
@@ -477,7 +494,7 @@ export function KairoOrb({
   return (
     <div
       style={containerStyle}
-      className={`pointer-events-none absolute transition-all duration-300 ${
+      className={`pointer-events-none ${positioning === "inline" ? "relative" : "absolute"} transition-all duration-300 ${
         clipPeek ? "overflow-hidden" : "overflow-visible"
       }`}
     >

@@ -81,6 +81,10 @@ export interface ConfidenceBreakdown {
   raw_heuristic: number;
   threshold: number;
   factors: Record<string, number>;
+  logit_z?: number | null;
+  bias?: number | null;
+  contributions?: Record<string, number>;
+  penalties?: Record<string, number>;
 }
 
 export interface CallTelemetry {
@@ -165,28 +169,45 @@ export interface HealthStatus {
   sla_ms: number;
 }
 
+export interface BaselineResult {
+  arch: string;
+  answer: string;
+  plan: string;
+  wall_ms: number;
+  under_sla: boolean;
+  total_equiv_usd: number;
+  total_tokens: number;
+  reasoning_tokens: number;
+  llm_calls: number;
+  verified: boolean;
+  escalated: boolean;
+  stop_reason: string;
+  calls: CallTelemetry[];
+  trace?: TelemetryTrace | null;
+}
+
 export interface CompareResponse {
   query: string;
   kairo: TelemetryTrace;
-  baseline: {
-    arch: string;
-    answer: string;
-    plan: string;
-    wall_ms: number;
-    under_sla: boolean;
-    total_equiv_usd: number;
-    total_tokens: number;
-    reasoning_tokens: number;
-    llm_calls: number;
-    verified: boolean;
-    escalated: boolean;
-    stop_reason: string;
-    calls: CallTelemetry[];
-  };
+  baseline: BaselineResult;
   latency_delta_ms: number;
   latency_saved_pct: number;
   cost_saved_pct: number;
   tokens_delta: number;
+}
+
+export interface CompareBaselineEntry {
+  baseline: BaselineResult;
+  latency_delta_ms: number;
+  latency_saved_pct: number;
+  cost_saved_pct: number;
+  tokens_delta: number;
+}
+
+export interface CompareAllResponse {
+  query: string;
+  kairo: TelemetryTrace;
+  baselines: CompareBaselineEntry[];
 }
 
 export interface TraceListItem {

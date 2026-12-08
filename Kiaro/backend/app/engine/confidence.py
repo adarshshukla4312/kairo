@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+import re
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from app.contracts import ConfidenceBreakdown
 
@@ -24,6 +26,24 @@ CALIB_WEIGHTS: dict[str, float] = {
     "agree_neg": -0.0145,
 }
 
+_UNCERTAINTY_CUE_RE = re.compile(
+    r"\b("
+    r"i\s+(?:can't|cannot|couldn't)\s+(?:see|tell|determine|verify|identify|read)"
+    r"|no\s+visible\s+objects?"
+    r"|unable\s+to\s+(?:see|determine|verify|identify|answer|read)"
+    r"|i(?:'m|\s+am)\s+not\s+sure"
+    r"|not\s+enough\s+information"
+    r"|unclear\s+from\s+the\s+image"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class ConfidenceGateDecision:
+    action: Literal["accept", "escalate", "abstain"]
+    reason: str
+
 
 def acceptance_threshold(high_risk: float) -> float:
     if high_risk >= 0.55:
@@ -36,6 +56,10 @@ def acceptance_threshold(high_risk: float) -> float:
 def calibrated_confidence(feats: dict[str, Any], answer: str) -> ConfidenceBreakdown:
     """Compute empirically calibrated P(correct | features) and 5-group UI factor scores."""
     cfa = feats.get("cross_family_agree", -1)
+    call_ok = bool(feats.get("call_ok", True))
+    clean_ans = (answer or "").strip()
+    has_uncertainty = bool(_UNCERTAINTY_CUE_RE.search(clean_ans))
+
     vec = {
         "high_risk": float(feats.get("high_risk", 0.0)),
         "irreducible_ambiguity": float(feats.get("irreducible_ambiguity", 0.0)),
@@ -50,16 +74,45 @@ def calibrated_confidence(feats: dict[str, Any], answer: str) -> ConfidenceBreak
         "agree_pos": 1.0 if cfa == 1 else 0.0,
         "agree_neg": 1.0 if cfa == 0 else 0.0,
         "truncated": float(feats.get("truncated", 0)),
-        "empty_ans": 1.0 if len((answer or "").strip()) < 3 else 0.0,
+        "empty_ans": 1.0 if len(clean_ans) < 3 else 0.0,
     }
-    z = CALIB_BIAS + sum(CALIB_WEIGHTS[k] * vec[k] for k in CALIB_WEIGHTS)
+    contributions: dict[str, float] = {}
+    z = CALIB_BIAS
+    for k, w in CALIB_WEIGHTS.items():
+        delta = w * vec[k]
+        z += delta
+        if abs(delta) >= 1e-4:
+            contributions[k] = round(delta, 4)
+
+    penalties: dict[str, float] = {}
+    if not call_ok:
+        z -= 1.20
+        penalties["call_failed"] = -1.20
+    if vec["empty_ans"] > 0:
+        z -= 1.40
+        penalties["empty_answer"] = -1.40
+    if vec["truncated"] > 0:
+        z -= 0.65
+        penalties["truncated"] = -0.65
+    if has_uncertainty:
+        z -= 0.85
+        penalties["uncertainty_language"] = -0.85
+    if vec["tool_match"] == 0.0:
+        z -= 0.75
+        penalties["tool_mismatch"] = -0.75
     cal = round(1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, z)))), 4)
 
     raw = 0.88
+    if not call_ok:
+        raw -= 0.50
     if vec["truncated"] > 0:
         raw -= 0.35
     if vec["empty_ans"] > 0:
         raw -= 0.50
+    if has_uncertainty:
+        raw -= 0.30
+    if vec["tool_match"] == 0.0:
+        raw -= 0.25
     if cfa == 0:
         raw -= 0.25
     elif cfa == 1:
@@ -71,7 +124,18 @@ def calibrated_confidence(feats: dict[str, Any], answer: str) -> ConfidenceBreak
         "s_grounding": round(min(1.0, 0.4 + 0.35 * vec["kb_grounded"] + 0.25 * vec["web_grounded"]), 3),
         "s_verifier": round(0.95 if cfa == 1 else (0.25 if cfa == 0 else (0.75 if vec["verified"] else 0.65)), 3),
         "s_router": round(max(0.0, 1.0 - 0.5 * vec["router_entropy"] - 0.3 * vec["irreducible_ambiguity"]), 3),
-        "s_answer_quality": round(max(0.0, 1.0 - 0.5 * vec["truncated"] - 0.5 * vec["empty_ans"] - 0.25 * vec["reasoning_ratio"]), 3),
+        "s_answer_quality": round(
+            max(
+                0.0,
+                1.0
+                - (0.5 if not call_ok else 0.0)
+                - 0.5 * vec["truncated"]
+                - 0.5 * vec["empty_ans"]
+                - (0.35 if has_uncertainty else 0.0)
+                - 0.25 * vec["reasoning_ratio"],
+            ),
+            3,
+        ),
     }
 
     return ConfidenceBreakdown(
@@ -79,4 +143,40 @@ def calibrated_confidence(feats: dict[str, Any], answer: str) -> ConfidenceBreak
         raw_heuristic=raw,
         threshold=acceptance_threshold(vec["high_risk"]),
         factors=factors,
+        logit_z=round(z, 4),
+        bias=CALIB_BIAS,
+        contributions=contributions,
+        penalties=penalties,
     )
+
+
+def evaluate_confidence_gate(
+    conf: ConfidenceBreakdown,
+    *,
+    high_risk: float,
+    call_ok: bool = True,
+    answer: str = "",
+    sla_rem_ms: float = 0.0,
+    can_escalate: bool = False,
+    min_escalate_sla_ms: float = 320.0,
+) -> ConfidenceGateDecision:
+    """Decide whether to accept, escalate, or safely abstain based on calibrated confidence."""
+    clean_ans = (answer or "").strip()
+    if not call_ok or len(clean_ans) < 3:
+        if can_escalate and sla_rem_ms >= min_escalate_sla_ms:
+            return ConfidenceGateDecision(action="escalate", reason="call_failed_or_empty")
+        return ConfidenceGateDecision(action="abstain", reason="call_failed_or_empty")
+
+    below_threshold = conf.calibrated < conf.threshold or conf.raw_heuristic < 0.45
+    if not below_threshold:
+        return ConfidenceGateDecision(action="accept", reason="ok")
+
+    if can_escalate and sla_rem_ms >= min_escalate_sla_ms:
+        return ConfidenceGateDecision(action="escalate", reason="below_threshold")
+
+    if high_risk >= 0.55:
+        return ConfidenceGateDecision(action="abstain", reason="high_risk_low_confidence")
+    if conf.calibrated < 0.55 or (conf.calibrated < conf.threshold - 0.12 and conf.raw_heuristic < 0.55):
+        return ConfidenceGateDecision(action="abstain", reason="critically_low_confidence")
+
+    return ConfidenceGateDecision(action="accept", reason="best_available_within_sla")

@@ -1,4 +1,5 @@
 import type {
+  CompareAllResponse,
   CompareResponse,
   DagNodeState,
   HealthStatus,
@@ -50,7 +51,9 @@ export async function streamInfer(
     input_mode: InputMode;
     policy_mode: PolicyMode;
     media_id?: string | null;
+    media_ids?: string[];
     has_captured_frame?: boolean;
+    explicit_image_upload?: boolean;
     stt?: STTTelemetry | null;
   },
   callbacks: StreamCallbacks,
@@ -105,7 +108,7 @@ export async function streamInfer(
 
 export async function runCompare(
   query: string,
-  baseline: "FIXED_SMALL" | "FIXED_LARGE_SERIAL" | "OLD_SERIAL_KAIRO",
+  baseline: "FIXED_SMALL" | "FIXED_LARGE_DIRECT" | "FIXED_LARGE_SERIAL" | "OLD_SERIAL_KAIRO",
   policy_mode: PolicyMode
 ): Promise<CompareResponse> {
   const res = await fetch("/api/v1/compare", {
@@ -114,6 +117,19 @@ export async function runCompare(
     body: JSON.stringify({ query, baseline, policy_mode }),
   });
   if (!res.ok) throw new Error(`Compare failed: ${res.status}`);
+  return res.json();
+}
+
+export async function runCompareAll(
+  query: string,
+  policy_mode: PolicyMode
+): Promise<CompareAllResponse> {
+  const res = await fetch("/api/v1/compare/all", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, policy_mode }),
+  });
+  if (!res.ok) throw new Error(`Compare all failed: ${res.status}`);
   return res.json();
 }
 
@@ -136,20 +152,29 @@ export async function fetchBenchmarksReport(): Promise<Record<string, unknown>> 
   return res.json();
 }
 
+export interface MiniBenchmarkCase {
+  expected_plan: string;
+  purpose: string;
+  query: string;
+  answer: string;
+  actual_plan: string;
+  wall_ms: number;
+  under_sla: boolean;
+  llm_calls: number;
+  skipped_clef: boolean;
+  verified: boolean;
+  escalated: boolean;
+  blocked: boolean;
+  calibrated_conf: number;
+  total_equiv_usd: number;
+  total_tokens: number;
+  stop_reason: string;
+  citations: string[];
+  calls: Array<{ role: string; model: string; wall_ms: number; ok: boolean }>;
+}
+
 export async function runMiniBenchmark(): Promise<{
-  cases: Array<{
-    expected_plan: string;
-    actual_plan: string;
-    wall_ms: number;
-    under_sla: boolean;
-    llm_calls: number;
-    skipped_clef: boolean;
-    verified: boolean;
-    blocked: boolean;
-    calibrated_conf: number;
-    total_equiv_usd: number;
-    stop_reason: string;
-  }>;
+  cases: MiniBenchmarkCase[];
   under_sla_pct: number;
   avg_ms: number;
 }> {

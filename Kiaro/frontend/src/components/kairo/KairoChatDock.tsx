@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   ArrowUp,
   Microphone,
@@ -12,34 +12,70 @@ import { transcribeAudio, uploadMedia } from "../../api/client";
 import type { InputMode, STTTelemetry } from "../../types/kairo";
 import { KairoOrb, type OrbMode } from "./KairoOrb";
 import { KairoPillFluid } from "./KairoPillFluid";
-import { KairoVideoStage } from "./KairoVideoStage";
+import { KairoVideoStage, type CapturedFrameInfo, type KairoVideoStageHandle } from "./KairoVideoStage";
+
+export interface QueryImageThumb {
+  previewUrl: string;
+  kb?: number;
+  label?: string;
+}
 
 interface AttachedImage {
   id: string;
   previewUrl: string;
   mediaId?: string;
   kb?: number;
+  uploading: boolean;
+  error?: string;
+  name: string;
+}
+
+export interface KairoChatDockHandle {
+  startVoice: () => void;
+  stopVoice: (submitResult?: boolean) => void;
+  expandComposer: () => void;
+}
+
+export interface KairoSubmitPayload {
+  query: string;
+  input_mode: InputMode;
+  media_id?: string | null;
+  media_ids?: string[];
+  has_captured_frame?: boolean;
+  explicit_image_upload?: boolean;
+  images?: QueryImageThumb[];
+  stt?: STTTelemetry | null;
 }
 
 interface KairoChatDockProps {
   isRunning: boolean;
   stageText: string;
+  hideRestingOrb?: boolean;
+  onVoiceActiveChange?: (active: boolean) => void;
   onAbort: () => void;
-  onSubmit: (payload: {
-    query: string;
-    input_mode: InputMode;
-    media_id?: string | null;
-    has_captured_frame?: boolean;
-    stt?: STTTelemetry | null;
-  }) => void;
+  onSubmit: (payload: KairoSubmitPayload) => void;
 }
 
-export function KairoChatDock({
-  isRunning,
-  stageText,
-  onAbort,
-  onSubmit,
-}: KairoChatDockProps) {
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error("Failed to read image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const KairoChatDock = forwardRef<KairoChatDockHandle, KairoChatDockProps>(function KairoChatDock(
+  {
+    isRunning,
+    stageText,
+    hideRestingOrb = false,
+    onVoiceActiveChange,
+    onAbort,
+    onSubmit,
+  },
+  ref
+) {
   const [text, setText] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [videoArmed, setVideoArmed] = useState(false);
@@ -61,7 +97,8 @@ export function KairoChatDock({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const bandRafRef = useRef<number>(0);
-  const capturedMediaIdRef = useRef<string | null>(null);
+  const capturedFrameRef = useRef<CapturedFrameInfo | null>(null);
+  const videoStageRef = useRef<KairoVideoStageHandle | null>(null);
 
   // Synchronous capture refs prevent Hold-Space race conditions & stale closures
   const captureActiveRef = useRef(false);
@@ -79,11 +116,17 @@ export function KairoChatDock({
   videoArmedRef.current = videoArmed;
   onSubmitRef.current = onSubmit;
 
-  const showNotice = (msg: string) => {
+  const isVoicePill = listeningMode !== "none" || isTranscribing;
+
+  useEffect(() => {
+    onVoiceActiveChange?.(isVoicePill);
+  }, [isVoicePill, onVoiceActiveChange]);
+
+  const showNotice = useCallback((msg: string) => {
     setVoiceNotice(msg);
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setVoiceNotice(null), 3000);
-  };
+    noticeTimerRef.current = window.setTimeout(() => setVoiceNotice(null), 3500);
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -96,6 +139,10 @@ export function KairoChatDock({
     };
   }, []);
 
+  const handleFrameUploaded = useCallback((frame: CapturedFrameInfo) => {
+    capturedFrameRef.current = frame;
+  }, []);
+
   const stopVoiceCapture = async (submitResult: boolean) => {
     if (!captureActiveRef.current) return;
     captureActiveRef.current = false;
@@ -104,8 +151,17 @@ export function KairoChatDock({
     cancelAnimationFrame(bandRafRef.current);
     const wasVideo = listeningModeRef.current === "video";
     const elapsedMs = performance.now() - captureStartMsRef.current;
-    listeningModeRef.current = "none";
-    setListeningMode("none");
+
+    // Capture a fresh frame from the live video stream BEFORE deactivating KairoVideoStage
+    const finalFramePromise =
+      submitResult && wasVideo && videoStageRef.current
+        ? videoStageRef.current.captureFrame(true)
+        : Promise.resolve(null);
+
+    if (!submitResult || !wasVideo) {
+      listeningModeRef.current = "none";
+      setListeningMode("none");
+    }
 
     const rec = mediaRecRef.current;
     mediaRecRef.current = null;
@@ -121,6 +177,12 @@ export function KairoChatDock({
       });
     }
 
+    const finalFrame = await finalFramePromise;
+    if (submitResult && wasVideo) {
+      listeningModeRef.current = "none";
+      setListeningMode("none");
+    }
+
     audioStreamRef.current?.getTracks().forEach((t) => t.stop());
     audioStreamRef.current = null;
     await audioCtxRef.current?.close().catch(() => undefined);
@@ -128,10 +190,14 @@ export function KairoChatDock({
 
     const chunks = audioChunksRef.current;
     audioChunksRef.current = [];
-    if (!submitResult) return;
+    if (!submitResult) {
+      capturedFrameRef.current = null;
+      return;
+    }
 
     const blob = new Blob(chunks, { type: recMimeRef.current || "audio/webm" });
     if (elapsedMs < 260 || blob.size < 600) {
+      capturedFrameRef.current = null;
       showNotice("Hold Space while speaking, then release");
       return;
     }
@@ -141,19 +207,26 @@ export function KairoChatDock({
     try {
       const { text: transcript, stt } = await transcribeAudio(blob);
       if (transcript.trim()) {
-        const mid = capturedMediaIdRef.current;
-        capturedMediaIdRef.current = null;
+        const frame = finalFrame ?? capturedFrameRef.current;
+        capturedFrameRef.current = null;
         onSubmitRef.current({
           query: transcript.trim(),
           input_mode: wasVideo ? "voice_video" : "voice",
-          media_id: wasVideo ? mid : null,
-          has_captured_frame: wasVideo && Boolean(mid),
+          media_id: wasVideo ? (frame?.mediaId ?? null) : null,
+          media_ids: wasVideo && frame?.mediaId ? [frame.mediaId] : [],
+          has_captured_frame: wasVideo && Boolean(frame?.mediaId),
+          images:
+            wasVideo && frame
+              ? [{ previewUrl: frame.previewUrl, kb: frame.kb, label: "Live camera frame" }]
+              : undefined,
           stt,
         });
       } else {
+        capturedFrameRef.current = null;
         showNotice("No speech detected — try again");
       }
     } catch {
+      capturedFrameRef.current = null;
       showNotice("Couldn't transcribe voice — check mic and try again");
     } finally {
       isTranscribingRef.current = false;
@@ -173,11 +246,11 @@ export function KairoChatDock({
     setListeningMode(mode);
     setMobileOrbFirst(false);
     setVoiceNotice(null);
+    capturedFrameRef.current = null;
     audioChunksRef.current = [];
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      // If user released Space or cancelled while getUserMedia was pending, clean up immediately
       if (!captureActiveRef.current || captureTokenRef.current !== token) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -200,7 +273,6 @@ export function KairoChatDock({
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
-      // Start without timeslice so stop() flushes one complete, valid container header + audio payload
       rec.start();
 
       const ctx = new AudioContext();
@@ -238,9 +310,27 @@ export function KairoChatDock({
   startVoiceRef.current = startVoiceCapture;
   stopVoiceRef.current = stopVoiceCapture;
 
-  // Hold Space outside text inputs to summon voice/video listening (stable listener, zero mid-hold rebind)
+  useImperativeHandle(
+    ref,
+    () => ({
+      startVoice: () => void startVoiceRef.current(),
+      stopVoice: (submit = true) => void stopVoiceRef.current(submit),
+      expandComposer: () => {
+        setExpanded(true);
+        window.setTimeout(() => textareaRef.current?.focus(), 60);
+      },
+    }),
+    []
+  );
+
+  // Hold Space outside text inputs to summon voice/video listening
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape" && captureActiveRef.current) {
+        spaceHeldRef.current = false;
+        void stopVoiceRef.current(false);
+        return;
+      }
       if (e.code !== "Space") return;
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
@@ -277,37 +367,64 @@ export function KairoChatDock({
     if (!files?.length) return;
     setExpanded(true);
     for (const file of Array.from(files).slice(0, 3)) {
-      const previewUrl = URL.createObjectURL(file);
       const tempId = Math.random().toString(36).slice(2);
-      setAttachments((prev) => [...prev, { id: tempId, previewUrl }]);
+      const previewUrl = await fileToDataUrl(file).catch(() => URL.createObjectURL(file));
+      setAttachments((prev) => [
+        ...prev,
+        { id: tempId, previewUrl, uploading: true, name: file.name || "image" },
+      ]);
       try {
-        const res = await uploadMedia(file, file.name);
+        const res = await uploadMedia(file, file.name || "upload.jpg");
         setAttachments((prev) =>
-          prev.map((a) => (a.id === tempId ? { ...a, mediaId: res.media_id, kb: res.raw_kb } : a))
+          prev.map((a) =>
+            a.id === tempId
+              ? { ...a, mediaId: res.media_id, kb: res.raw_kb, uploading: false, error: undefined }
+              : a
+          )
         );
       } catch {
-        // Leave preview visible
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === tempId ? { ...a, uploading: false, error: "Upload failed" } : a
+          )
+        );
+        showNotice(`Could not upload ${file.name || "image"} — check backend connection`);
       }
     }
   };
 
   const handleSendText = () => {
-    const clean = text.trim();
-    if (!clean || isRunning || attachments.some((a) => !a.mediaId)) return;
-    const attached = attachments.find((a) => a.mediaId);
+    if (isRunning) return;
+    if (attachments.some((a) => a.uploading)) {
+      showNotice("Still uploading image — please wait a moment");
+      return;
+    }
+    const failed = attachments.filter((a) => a.error || !a.mediaId);
+    if (failed.length > 0) {
+      showNotice("Remove failed image attachments before sending");
+      return;
+    }
+
+    const ready = attachments.filter((a): a is AttachedImage & { mediaId: string } => Boolean(a.mediaId));
+    const clean = text.trim() || (ready.length > 0 ? "Describe what you see in this image." : "");
+    if (!clean) return;
+
     onSubmit({
       query: clean,
-      input_mode: attached ? "voice_video" : "text",
-      media_id: attached?.mediaId ?? null,
-      has_captured_frame: Boolean(attached?.mediaId),
+      input_mode: "text",
+      media_id: ready[0]?.mediaId ?? null,
+      media_ids: ready.map((a) => a.mediaId),
+      has_captured_frame: ready.length > 0,
+      explicit_image_upload: ready.length > 0,
+      images:
+        ready.length > 0
+          ? ready.map((a) => ({ previewUrl: a.previewUrl, kb: a.kb, label: a.name }))
+          : undefined,
     });
-    attachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
     setText("");
     setAttachments([]);
     setExpanded(false);
   };
-
-  const isVoicePill = listeningMode !== "none" || isTranscribing;
 
   const orbMode: OrbMode = isRunning || isTranscribing
     ? "ducked"
@@ -321,7 +438,9 @@ export function KairoChatDock({
     ? "peek-expanded"
     : "peek-collapsed";
 
+  const showDockOrb = !hideRestingOrb || isVoicePill || isRunning;
   const hasText = text.trim().length > 0 || attachments.length > 0;
+  const isUploading = attachments.some((a) => a.uploading);
 
   const dockWidthClass = isRunning || isVoicePill
     ? "w-[min(360px,calc(100vw-32px))]"
@@ -330,36 +449,51 @@ export function KairoChatDock({
     : "w-[min(390px,calc(100vw-32px))]";
 
   return (
-    <div className="relative flex w-full flex-col items-center pt-4">
-      <div
-        className={`relative flex flex-col items-center transition-[width] duration-300 ease-out ${
-          mobileOrbFirst && !isRunning && !isVoicePill ? "w-[180px]" : dockWidthClass
-        }`}
-      >
-        {/* Kairo WebGL Orb anchored cleanly to the chat bar width */}
-        <KairoOrb
-          mode={orbMode}
-          typingGaze={expanded && text.length > 0}
-          audioBands={audioBands}
-          trayOffsetPx={!isVoicePill && expanded && attachments.length > 0 ? 64 : 0}
+    <div className={`pointer-events-none relative flex w-full flex-col items-center pt-4 ${isVoicePill ? "z-[60]" : ""}`}>
+      {/* Dimmed & blurred focus backdrop when Kairo voice/video mode is active */}
+      {isVoicePill && (
+        <div
+          aria-hidden="true"
           onClick={() => {
-            if (mobileOrbFirst) setMobileOrbFirst(false);
-            else if (!expanded && !isVoicePill) {
-              setExpanded(true);
-              setTimeout(() => textareaRef.current?.focus(), 60);
+            if (listeningMode !== "none") {
+              spaceHeldRef.current = false;
+              void stopVoiceCapture(false);
             }
           }}
-          onHoldStart={() => void startVoiceCapture()}
-          onHoldEnd={() => void stopVoiceCapture(true)}
+          className="pointer-events-auto fixed inset-0 z-40 bg-black/55 backdrop-blur-[6px] transition-opacity duration-200"
         />
+      )}
+
+      <div
+        className={`pointer-events-auto relative flex flex-col items-center transition-[width] duration-300 ease-out ${
+          isVoicePill ? "z-50" : ""
+        } ${mobileOrbFirst && !isRunning && !isVoicePill && !hideRestingOrb ? "w-[180px]" : dockWidthClass}`}
+      >
+        {/* Kairo WebGL Orb anchored cleanly to the chat bar width */}
+        {showDockOrb && (
+          <KairoOrb
+            mode={orbMode}
+            typingGaze={expanded && text.length > 0}
+            audioBands={audioBands}
+            trayOffsetPx={!isVoicePill && expanded && attachments.length > 0 ? 64 : 0}
+            onClick={() => {
+              if (mobileOrbFirst) setMobileOrbFirst(false);
+              else if (!expanded && !isVoicePill) {
+                setExpanded(true);
+                setTimeout(() => textareaRef.current?.focus(), 60);
+              }
+            }}
+            onHoldStart={() => void startVoiceCapture()}
+            onHoldEnd={() => void stopVoiceCapture(true)}
+          />
+        )}
 
         {/* Pre-Armed Live Video Card */}
         <KairoVideoStage
+          ref={videoStageRef}
           active={listeningMode === "video"}
           audioBands={audioBands}
-          onFrameUploaded={(mid) => {
-            capturedMediaIdRef.current = mid;
-          }}
+          onFrameUploaded={handleFrameUploaded}
           onClose={() => void stopVoiceCapture(false)}
         />
 
@@ -368,26 +502,45 @@ export function KairoChatDock({
           <div className="relative z-20 flex w-full justify-center">
             <KairoPillFluid stage={stageText || "Routing..."} settling={stageText === "Done"} onStop={onAbort} />
           </div>
-        ) : mobileOrbFirst && !isVoicePill ? (
+        ) : mobileOrbFirst && !isVoicePill && !hideRestingOrb ? (
           <div className="h-[156px]" />
         ) : (
           /* Single Persistent Morphing Bar: Collapsed <-> Expanded <-> Listening <-> Transcribing */
           <div className="relative z-20 flex w-full flex-col items-center">
             {/* Sliding Attachment Tray */}
             {!isVoicePill && expanded && attachments.length > 0 && (
-              <div className="flex h-[64px] w-[min(476px,calc(100vw-48px))] items-center gap-2.5 rounded-t-[16px] border border-b-0 border-white/10 bg-[#141518] px-3">
+              <div className="flex h-[68px] w-[min(476px,calc(100vw-48px))] items-center gap-2.5 rounded-t-[16px] border border-b-0 border-white/10 bg-[#141518] px-3">
                 {attachments.map((att) => (
-                  <div key={att.id} className="group relative h-[46px] w-[46px] overflow-hidden rounded-[8px] border border-white/15">
+                  <div
+                    key={att.id}
+                    className={`group relative h-[48px] w-[48px] overflow-hidden rounded-[8px] border ${
+                      att.error ? "border-[#ff5555]" : "border-white/15"
+                    }`}
+                  >
                     <img
                       src={att.previewUrl}
-                      alt="Attached frame"
+                      alt={att.name}
                       onClick={() => setLightboxUrl(att.previewUrl)}
-                      className="h-full w-full cursor-pointer object-cover"
+                      className={`h-full w-full cursor-pointer object-cover ${att.uploading ? "opacity-55" : ""}`}
                     />
+                    {att.uploading && (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50 text-[9px] font-medium text-[#f5f6f8]">
+                        ...
+                      </div>
+                    )}
+                    {att.error && (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#2e1214]/80 text-[9px] font-medium text-[#ff5555]">
+                        Err
+                      </div>
+                    )}
+                    {att.kb && !att.uploading && !att.error && (
+                      <span className="font-mono-tabular pointer-events-none absolute bottom-0 inset-x-0 bg-black/65 text-center text-[8.5px] leading-tight text-[#d2d6df]">
+                        {att.kb}KB
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
-                        URL.revokeObjectURL(att.previewUrl);
                         setAttachments((prev) => prev.filter((x) => x.id !== att.id));
                       }}
                       className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-opacity group-hover:opacity-100"
@@ -501,7 +654,6 @@ export function KairoChatDock({
                   />
 
                   <div className="mt-2 flex items-center justify-between">
-                    {/* Bottom-left minimal controls: + attach & borderless SlidersHorizontal + Policy */}
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
@@ -520,7 +672,6 @@ export function KairoChatDock({
                       </span>
                     </div>
 
-                    {/* Bottom-right action pair: Camera Pre-Arm + Mic/Send */}
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -541,8 +692,9 @@ export function KairoChatDock({
                         <button
                           type="button"
                           onClick={handleSendText}
-                          title="Send"
-                          className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3]"
+                          disabled={isUploading}
+                          title={isUploading ? "Uploading image..." : "Send"}
+                          className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#0007cd] text-[#f5f6f8] transition-colors hover:bg-[#1422e8] active:bg-[#0005a3] disabled:opacity-45"
                         >
                           <ArrowUp size={16} weight="bold" />
                         </button>
@@ -568,11 +720,19 @@ export function KairoChatDock({
         )}
       </div>
 
-      {voiceNotice && (
-        <p className="mt-2 text-[12px] text-[#828794]" role="status" aria-live="polite">
+      {voiceNotice ? (
+        <p className="relative z-50 mt-2.5 text-[12px] text-[#f5f6f8]" role="status" aria-live="polite">
           {voiceNotice}
         </p>
-      )}
+      ) : !isRunning && !isVoicePill ? (
+        <p className="mt-2.5 flex items-center justify-center gap-1.5 text-[12px] text-[#a6aab4]">
+          <span>Hold</span>
+          <kbd className="font-mono-tabular rounded-[5px] border border-white/22 bg-[#1a1c22] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[#f5f6f8]">
+            Space
+          </kbd>
+          <span>{videoArmed ? "for voice + live camera search" : "to use voice search"}</span>
+        </p>
+      ) : null}
 
       <input
         ref={fileInputRef}
@@ -580,17 +740,20 @@ export function KairoChatDock({
         accept="image/*"
         multiple
         className="hidden"
-        onChange={(e) => void handleAttachFiles(e.target.files)}
+        onChange={(e) => {
+          void handleAttachFiles(e.target.files);
+          e.target.value = "";
+        }}
       />
 
       {lightboxUrl && (
         <div
           onClick={() => setLightboxUrl(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+          className="pointer-events-auto fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-6"
         >
           <img src={lightboxUrl} alt="Attachment preview" className="max-h-[80vh] max-w-[90vw] rounded-xl border border-white/15" />
         </div>
       )}
     </div>
   );
-}
+});
