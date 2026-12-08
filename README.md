@@ -68,15 +68,6 @@ On the 34-query benchmark in [`pipeline_benchmark_live.json`](Kiaro/backend/data
 
 FastAPI runs all local CPU work in-process (`Stage 0` security, ONNX embedding gates, AST math, SQLite trace and RAG storage, claim reconciliation, and confidence calibration) and calls external providers (Cloudflare, Tavily, Groq LPU, and OpenRouter) only when needed. Each request streams live stage telemetry to the React Control Room over Server-Sent Events (`/api/v1/infer/stream`).
 
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kairo-stack-dark.png">
-  <img alt="KAIRO production runtime topology across React UI, FastAPI Core, local SQLite stores, and cloud providers" src="docs/assets/kairo-stack.png" width="840">
-</picture>
-
-*Requests move from the Control Room into FastAPI for local CPU screening and SQLite reads, then fan out only to the cloud providers chosen for that turn.*
-</div>
-
 | Component | Runtime & Code Location | Role |
 |---|---|---|
 | **Control Room UI** | React 19, Vite 6 ([`App.tsx`](Kiaro/frontend/src/App.tsx)) | Interactive workspace (`Live` SSE waterfall trace, `Compare` vs fixed baselines, `Docs / RAG`, `Benchmarks`) |
