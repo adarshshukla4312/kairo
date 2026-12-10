@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     trace_db_path: Path = Field(default=BACKEND_DIR / "trace_data" / "traces.db")
     rag_db_path: Path = Field(default=BACKEND_DIR / "trace_data" / "rag.db")
     benchmarks_dir: Path = Field(default=BACKEND_DIR / "data" / "benchmarks")
+    static_dir: Path | None = Field(default=None)
 
 
 @lru_cache(maxsize=1)

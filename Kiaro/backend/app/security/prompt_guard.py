@@ -10,6 +10,7 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 from app.contracts import InjectionSource, SecurityVerdict
+from app.ort_session import build_ort_session_options
 
 THRESH_BLOCK = 0.85
 THRESH_BORDERLINE = 0.50
@@ -82,10 +83,7 @@ class LocalOnnxPromptGuard22M:
             if not onnx_path.exists() or not tok_path.exists():
                 raise FileNotFoundError(f"Missing Prompt Guard ONNX artifacts in {self._dir}")
 
-            so = ort.SessionOptions()
-            so.intra_op_num_threads = self._intra_threads
-            so.inter_op_num_threads = 1
-            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            so = build_ort_session_options(self._intra_threads)
 
             self._sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"])
             self._input_names = {i.name for i in self._sess.get_inputs()}

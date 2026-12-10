@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: kairo-snh-ai-02
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: KAIRO_LOW_MEM_ORT
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: ORT_INTRA_OP_NUM_THREADS
+        value: "1"
+      - key: TOKENIZERS_PARALLELISM
+        value: "false"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: VERIFIER_MODEL
+        value: "deepseek/deepseek-v4.1-flash-1017"
+      - key: LARGE_VISION_MODEL
+        value: "deepseek/deepseek-v4-flash-vision-exp"

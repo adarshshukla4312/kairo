@@ -15,7 +15,7 @@
 
 <br>
 
-[![Live Demo](https://img.shields.io/badge/▶_Launch_Live_Demo-Codespaces-1D3CFF?style=for-the-badge&logo=github&logoColor=white)](https://kairo-judges-demo-7v4xqrxrq4q53x4w4-5173.app.github.dev)
+[![Live Demo](https://img.shields.io/badge/▶_Launch_Live_Demo-Render-1D3CFF?style=for-the-badge&logo=render&logoColor=white)](https://kairo-snh-ai-02.onrender.com)
 
 </div>
 
@@ -39,7 +39,7 @@
   - [Model Architecture: Shared Encoder for Routing and Local RAG](#model-architecture-shared-encoder-for-routing-and-local-rag)
   - [Datasets, Zero-Leakage Filtering, and Training Recipe](#datasets-zero-leakage-filtering-and-training-recipe)
   - [Quantized INT8 ONNX Evaluation Results](#quantized-int8-onnx-evaluation-results)
-- [Quickstart: Local, Docker, and Codespaces](#quickstart-local-docker-and-codespaces)
+- [Quickstart: Live Demo, Standalone Release, Docker, and Local](#quickstart-live-demo-standalone-release-docker-and-local)
 - [Challenge FAQ and Deep Dives](#challenge-faq-and-deep-dives)
   - [Problem Statement Challenges](#problem-statement-challenges)
   - [How Does Confidence Estimation Work?](#how-does-confidence-estimation-work)
@@ -248,7 +248,23 @@ Quantized checkpoint metrics from [`final_v2_report.json`](Kiaro/backend/data/be
 
 ---
 
-## Quickstart: Local, Docker, and Codespaces
+## Quickstart: Live Demo, Standalone Release, Docker, and Local
+
+### Hosted Demo: Render
+
+The live Control Room runs at **[https://kairo-snh-ai-02.onrender.com](https://kairo-snh-ai-02.onrender.com)** (configured via [`render.yaml`](render.yaml)) inside a single Docker container on port `10000` serving the built React UI alongside FastAPI and all three local Stage-0 INT8 ONNX models (`KAIRO_LOW_MEM_ORT=1` trims Prompt Guard's word embeddings via row-wise `UINT8` to `84.07 MB` and disables ORT arenas so all 3 offline models fit under `512 MB` RAM). *(Free Render instances spin down after 15 minutes idle and auto-wake on HTTP visit.)*
+
+### Option 1: All-in-One Release Bundle (Easiest Offline/Local Run)
+
+> [!NOTE]
+> **Local ONNX models are not tracked in Git:** The Stage-0 INT8 weights under `Kiaro/backend/model_cache/` (`kairo-embed-simple-gate` `32.3 MB`, `kairo-embed-web-gate` `32.3 MB`, and `prompt-guard-2-22m` `84.07 MB`) are excluded in [`.gitignore`](.gitignore) so the repo stays lean. To run locally from a `git clone` with full Stage-0 CPU gating, download the assets from the [Releases section](https://github.com/adarshshukla4312/kairo/releases/tag/v1.1.0) (or run `python Kiaro/backend/scripts/fetch_model_cache.py`).
+
+Download **`kairo-standalone-v1.1.0.zip`** from [GitHub Releases](https://github.com/adarshshukla4312/kairo/releases/tag/v1.1.0). It bundles everything needed to run locally without building from scratch:
+- Pre-built `Kiaro/frontend/dist` (no Node.js required)
+- Quantized INT8/UINT8 ONNX `model_cache/` weights (`SimpleGate`, `WebGate`, and `Prompt Guard 22M`)
+- Bundled Python `3.11`/`3.12` wheels (`Kiaro/backend/wheels/`, `win_amd64`, `manylinux`, and `macosx_arm64`) with PyPI fallback
+- Pre-seeded `Kiaro/backend/trace_data/rag.db`
+- Cross-platform launchers: `run-kairo.bat` (Windows) and `./run-kairo.sh` (macOS / Linux) serving both the UI and API at **`http://127.0.0.1:8000`**
 
 ### Environment Variables ([`.env.example`](.env.example))
 
@@ -260,33 +276,36 @@ Quantized checkpoint metrics from [`final_v2_report.json`](Kiaro/backend/data/be
 | `OPENROUTER_API_KEY` | OpenRouter | Runs `deepseek/deepseek-v4.1-flash-1017`, `deepseek/deepseek-v4-flash-vision-exp`, and `Always Large` compare |
 | `HF_TOKEN` | Hugging Face | Optional read token for downloading local model caches |
 
-### Option 1: GitHub Codespaces (Hosted Judge Preview)
-
-The repository includes a ready-to-run devcontainer setup under [`.devcontainer/`](.devcontainer/devcontainer.json):
-
-1. Open on GitHub -> **Code -> Codespaces -> Create codespace on main**.
-2. Add your provider keys under **GitHub Settings -> Codespaces -> Secrets** before launching (without API keys, the UI, Trace Explorer, Benchmarks tab, and Hybrid RAG still start).
-3. On startup, [`.devcontainer/setup.sh`](.devcontainer/setup.sh) creates `Kiaro/backend/.venv`, installs requirements, and builds `Kiaro/frontend/dist`. [`.devcontainer/start-kairo.sh`](.devcontainer/start-kairo.sh) then starts Uvicorn (`127.0.0.1:8000`) and [`.devcontainer/codespace-proxy.mjs`](.devcontainer/codespace-proxy.mjs) on **port `5173`** (unbuffered SPA + `/api/*` SSE proxy).
-4. In the Codespaces **Ports** panel, set port **`5173`** to **Public** to share a live preview URL with judges.
-
-### Option 2: Docker Compose
+### Option 2: Single-Container Docker or Docker Compose
 
 ```bash
 cp .env.example .env
 # Populate API keys in .env
-docker compose -f Kiaro/docker-compose.yml up --build
+docker build -t kairo .
+docker run --rm -p 10000:10000 --env-file .env kairo
 ```
 
-Open **`http://127.0.0.1:3001`**.
+Open **`http://127.0.0.1:10000`** (the root `Dockerfile` automatically fetches `kairo-model-cache-v1.1.0.tar.gz` during build if `model_cache/` is not present locally; or use the two-container Nginx + API stack via `docker compose -f Kiaro/docker-compose.yml up --build` after fetching models).
 
-### Option 3: Local Development and Backend Tests
+### Option 3: GitHub Codespaces
+
+The repository includes a devcontainer setup under [`.devcontainer/`](.devcontainer/devcontainer.json):
+
+1. Open on GitHub -> **Code -> Codespaces -> Create codespace on main**.
+2. Add your provider keys under **GitHub Settings -> Codespaces -> Secrets** before launching (without API keys, the UI, Trace Explorer, Benchmarks tab, and Hybrid RAG still start).
+3. [`.devcontainer/setup.sh`](.devcontainer/setup.sh) prepares `Kiaro/backend/.venv`, fetches `model_cache/` from GitHub Releases if absent, and builds `Kiaro/frontend/dist`; [`.devcontainer/start-kairo.sh`](.devcontainer/start-kairo.sh) launches Uvicorn + the SPA proxy on port `5173`.
+
+### Option 4: Local Development from `git clone`
+
+Because `*.onnx` and `model_cache/` are ignored by Git, fetch the model archive from [Releases](https://github.com/adarshshukla4312/kairo/releases/tag/v1.1.0) first so `Kiaro/backend/model_cache/` is populated (either run `python scripts/fetch_model_cache.py` or extract `kairo-model-cache-v1.1.0.tar.gz` into `Kiaro/backend/model_cache/`):
 
 ```powershell
-# 1. Backend API + Pytest suite
+# 1. Backend API, model download, + Pytest suite
 cd Kiaro/backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+python scripts/fetch_model_cache.py
 pytest -v
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
@@ -436,7 +455,10 @@ When a `P2` or `P3` response truncates, hedges, fails an AST tool check, or hits
 ```text
 SNH/
 ├── README.md                              # Root project & neuro-routing architecture docs
+├── Dockerfile                             # Single-container build (React SPA + FastAPI + ONNX on :10000)
+├── render.yaml                            # Render Free Web Service Blueprint (low-mem ORT on :10000)
 ├── .env.example                           # Environment template for provider keys
+├── deploy/                                # Standalone GitHub Release bundle builder (`build_release.py`)
 ├── .devcontainer/                         # Pre-configured GitHub Codespaces environment
 │   ├── devcontainer.json
 │   ├── setup.sh

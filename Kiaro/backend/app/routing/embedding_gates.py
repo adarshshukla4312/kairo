@@ -11,6 +11,7 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 from app.contracts import EmbeddingGateScores, STTTelemetry
+from app.ort_session import build_ort_session_options
 from app.routing.deterministic import check_simple_safety_veto
 
 
@@ -46,10 +47,7 @@ class OnnxCosineGate:
                 self._max_len = int(cfg.get("max_len", 96))
                 self._threshold = float(cfg.get("threshold", 0.65))
 
-            so = ort.SessionOptions()
-            so.intra_op_num_threads = self._intra_threads
-            so.inter_op_num_threads = 1
-            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            so = build_ort_session_options(self._intra_threads)
 
             self._sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"])
             self._tok = Tokenizer.from_file(str(tok_path))

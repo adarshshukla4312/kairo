@@ -1,15 +1,18 @@
 """FastAPI application factory for KAIRO (`SNH-AI-02`)."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from app.api.routes import build_router
 from app.baselines.runners import BaselineRunner
-from app.config import Settings, get_settings
+from app.config import BACKEND_DIR, KIARO_DIR, Settings, get_settings
 from app.engine.orchestrator import KairoOrchestrator
 from app.media.store import MediaStore
 from app.providers.hub import GroqPromptGuard, ProviderHub
@@ -17,6 +20,36 @@ from app.rag.store import LocalRAGStore
 from app.routing.embedding_gates import LocalGateBundle, OnnxCosineGate
 from app.security.prompt_guard import CompositePromptGuard, LocalOnnxPromptGuard22M
 from app.telemetry.store import TraceStore
+
+
+def _resolve_static_dir(cfg: Settings, explicit: Path | None) -> Path | None:
+    """Return built SPA directory containing `index.html`, or None for API-only runs."""
+    candidates = [
+        explicit,
+        cfg.static_dir,
+        BACKEND_DIR / "static",
+        KIARO_DIR / "frontend" / "dist",
+    ]
+    for cand in candidates:
+        if cand is not None and (cand / "index.html").is_file():
+            return cand.resolve()
+    return None
+
+
+def _mount_static_spa(app: FastAPI, static_root: Path) -> None:
+    """Serve static frontend assets and SPA fallback while keeping `/api/*` 404 semantics intact."""
+    index_file = static_root / "index.html"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        rel = full_path.lstrip("/")
+        if rel:
+            candidate = (static_root / rel).resolve()
+            if candidate.is_relative_to(static_root) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index_file)
 
 
 def create_app(
@@ -29,6 +62,7 @@ def create_app(
     rag_store: LocalRAGStore | None = None,
     hub: Any = None,
     gates: Any = None,
+    static_dir: Path | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     media = media_store or MediaStore()
@@ -87,7 +121,16 @@ def create_app(
         "http://localhost:3000",
         "http://127.0.0.1:5173",
         "http://localhost:5173",
+        "http://127.0.0.1:7860",
+        "http://localhost:7860",
+        "http://127.0.0.1:10000",
+        "http://localhost:10000",
     ]
+    if render_url := os.getenv("RENDER_EXTERNAL_URL", "").strip():
+        cors_origins.append(render_url.rstrip("/"))
+    if extra_origins := os.getenv("CORS_ORIGINS", "").strip():
+        cors_origins.extend(o.strip() for o in extra_origins.split(",") if o.strip())
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -107,6 +150,13 @@ def create_app(
             settings=cfg,
         )
     )
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    if resolved_static := _resolve_static_dir(cfg, static_dir):
+        _mount_static_spa(app, resolved_static)
     return app
 
 

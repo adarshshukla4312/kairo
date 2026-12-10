@@ -15,7 +15,9 @@ from PIL import Image
 from tests.test_orchestrator import FakeGateBundle, FakePromptGuard, FakeProviderHub
 
 
-def _make_test_client(tmp_path: Path, *, input_prob: float = 0.01) -> TestClient:
+def _make_test_client(
+    tmp_path: Path, *, input_prob: float = 0.01, static_dir: Path | None = None
+) -> TestClient:
     hub = FakeProviderHub(
         signals=ControlPlaneSignals(high_risk=0.05, complexity_score=0.1),
         groq_replies={
@@ -30,7 +32,15 @@ def _make_test_client(tmp_path: Path, *, input_prob: float = 0.01) -> TestClient
     store = TraceStore(tmp_path / "test_traces.db")
     orch = KairoOrchestrator(hub=hub, guard=guard, gates=gates, media_store=media)
     baselines = BaselineRunner(hub=hub, guard=guard)
-    app = create_app(orchestrator=orch, baselines=baselines, trace_store=store, media_store=media, hub=hub, gates=gates)
+    app = create_app(
+        orchestrator=orch,
+        baselines=baselines,
+        trace_store=store,
+        media_store=media,
+        hub=hub,
+        gates=gates,
+        static_dir=static_dir,
+    )
     return TestClient(app)
 
 
@@ -113,3 +123,35 @@ def test_media_upload(tmp_path: Path) -> None:
     assert r_up.status_code == 200
     assert "media_id" in r_up.json()
     assert r_up.json()["raw_kb"] >= 1
+
+
+def test_static_spa_serving_and_path_traversal_guard(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>KAIRO UI</body></html>", encoding="utf-8")
+    (dist_dir / "assets" / "app.js").write_text("console.log('kairo');", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    client = _make_test_client(tmp_path, static_dir=dist_dir)
+
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "KAIRO UI" in r_root.text
+
+    r_asset = client.get("/assets/app.js")
+    assert r_asset.status_code == 200
+    assert "console.log('kairo')" in r_asset.text
+
+    r_spa = client.get("/compare")
+    assert r_spa.status_code == 200
+    assert "KAIRO UI" in r_spa.text
+
+    r_api = client.get("/api/v1/health")
+    assert r_api.status_code == 200
+    assert r_api.json()["onnx_gates_loaded"] is True
+
+    r_api_missing = client.get("/api/v1/nonexistent")
+    assert r_api_missing.status_code == 404
+
+    r_trav = client.get("/%2e%2e/secret.txt")
+    assert "TOP_SECRET" not in r_trav.text
